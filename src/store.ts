@@ -1,9 +1,10 @@
 import type {
-  Board, FieldCfg, FramePos, MovableObj, Notes, Project, Settings, Team, TeamId, Pt, LineObj,
+  Board, FieldCfg, FramePos, MovableObj, Notes, Project, Settings, Team, TeamId, Pt, LineObj, ClubData, Matchday, Microcycle, MDDay,
 } from './types';
-import { pointAt, samplePath } from './geometry';
-
-export const uid = () => Math.random().toString(36).slice(2, 10);
+import { pointAt, samplePath, fieldDims } from './geometry';
+import { migrateItem } from './items';
+import { uid, todayISO, addDays } from './util';
+export { uid };
 
 export const defaultField = (): FieldCfg => ({
   lines: 'full', size: '11', view: 'full', vertical: false, goals: true,
@@ -14,12 +15,30 @@ export const emptyNotes = (): Notes => ({
   title: '', description: '', objectives: '', duration: '', players: '', equipment: '', coaching: '',
 });
 
-const roster = (n = 18) => Array.from({ length: n }, (_, i) => ({ num: i + 1, name: '' }));
+const roster = (n = 25) => Array.from({ length: n }, (_, i) => ({ num: i + 1, name: '' }));
 
 export const defaultTeams = (): Record<TeamId, Team> => ({
-  home: { name: 'Ekipi A', primary: '#1d4ed8', secondary: '#ffffff', numberColor: '#ffffff', gkColor: '#facc15', pattern: 'solid', roster: roster() },
-  away: { name: 'Ekipi B', primary: '#dc2626', secondary: '#111111', numberColor: '#ffffff', gkColor: '#22c55e', pattern: 'solid', roster: roster() },
+  home: { name: 'Ekipi A', primary: '#1d4ed8', secondary: '#ffffff', shorts: '#ffffff', socks: '#1d4ed8', numberColor: '#ffffff', gkColor: '#facc15', gkShorts: '#111827', pattern: 'solid', roster: roster() },
+  away: { name: 'Ekipi B', primary: '#dc2626', secondary: '#111111', shorts: '#111111', socks: '#dc2626', numberColor: '#ffffff', gkColor: '#22c55e', gkShorts: '#111827', pattern: 'solid', roster: roster() },
 });
+
+export const MD_DAYS: MDDay[] = ['MD-4', 'MD-3', 'MD-2', 'MD-1', 'MD', 'MD+1'];
+
+function mondayISO() { const d = new Date(); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return d.toISOString().slice(0, 10); }
+
+export const defaultWeek = (): Microcycle => ({
+  weekStart: mondayISO(), opponent: '',
+  days: MD_DAYS.map(md => ({ md, focus: '', intensity: 0, minutes: 0 })),
+});
+
+export const defaultMatchday = (): Matchday => ({
+  opponent: '', date: addDays(todayISO(), 5), time: '15:00', venue: '', competition: '', kit: '', meeting: '',
+  formation: '4-3-3', lineup: Array(11).fill(null), bench: [], captain: null,
+  setPieces: { corners: '', freeKicks: '', penalties: '', throwIns: '' },
+  oppFormation: '', oppStrengths: '', oppWeaknesses: '', oppKeyPlayers: '', gamePlan: '', notes: '',
+});
+
+export const defaultClub = (): ClubData => ({ sessions: [], week: defaultWeek(), attendance: {}, matchday: defaultMatchday() });
 
 export function newBoard(type: Board['type'], name: string, field?: FieldCfg): Board {
   return {
@@ -30,7 +49,7 @@ export function newBoard(type: Board['type'], name: string, field?: FieldCfg): B
 
 export function newProject(): Project {
   const b = newBoard('static', 'Skema 1');
-  return { version: 1, name: 'Projekt i ri', teams: defaultTeams(), boards: [b], current: b.id };
+  return { version: 2, name: 'Projekt i ri', teams: defaultTeams(), boards: [b], current: b.id, club: defaultClub() };
 }
 
 export const defaultSettings = (): Settings => ({
@@ -38,6 +57,7 @@ export const defaultSettings = (): Settings => ({
   showHomePath: true, showAwayPath: true, showBallPath: true, ballPathDashed: true,
   possession: true, nameOnTop: false, showNames: true, watermark: true, tokenScale: 1,
   clubName: '', imageHeight: 1536, videoHeight: 1080, videoFps: 30,
+  imageFormat: 'png', videoFormat: 'mp4', docFormat: 'pdf', penOnly: false, show3dNumbers: true,
 });
 
 // ---------- persistence ----------
@@ -63,16 +83,28 @@ export function normalizeProject(p: any): Project {
   if (!p || !Array.isArray(p.boards) || !p.boards.length) throw new Error('bad project');
   const base = newProject();
   const teams = { home: { ...base.teams.home, ...(p.teams?.home || {}) }, away: { ...base.teams.away, ...(p.teams?.away || {}) } };
+  (['home', 'away'] as TeamId[]).forEach(id => {
+    const t = teams[id] as Team;
+    if (!p.teams?.[id]?.socks) t.socks = t.primary;
+    if (!Array.isArray(t.roster)) t.roster = roster();
+  });
   const boards: Board[] = p.boards.map((b: any) => ({
     ...newBoard(b.type === 'animated' ? 'animated' : 'static', b.name || 'Skema'),
     ...b,
     field: { ...defaultField(), ...(b.field || {}) },
     notes: { ...emptyNotes(), ...(b.notes || {}) },
     frames: Array.isArray(b.frames) && b.frames.length ? b.frames : [{}],
-    objects: b.objects || [], drawings: b.drawings || [],
+    objects: (b.objects || []).map((o: any) => (o.kind === 'item' ? migrateItem(o) : o)), drawings: b.drawings || [],
   }));
   const current = boards.some(b => b.id === p.current) ? p.current : boards[0].id;
-  return { version: 1, name: p.name || 'Projekt', teams, boards, current };
+  const dc = defaultClub();
+  const club: ClubData = {
+    sessions: Array.isArray(p.club?.sessions) ? p.club.sessions : [],
+    week: { ...dc.week, ...(p.club?.week || {}) },
+    attendance: p.club?.attendance || {},
+    matchday: { ...dc.matchday, ...(p.club?.matchday || {}), setPieces: { ...dc.matchday.setPieces, ...(p.club?.matchday?.setPieces || {}) } },
+  };
+  return { version: 2, name: p.name || 'Projekt', teams, boards, current, club };
 }
 
 export interface LibEntry { id: string; name: string; category: string; board: Board; teams?: Project['teams']; created: number; }
@@ -151,9 +183,9 @@ export const ease = (kind: Settings['easing'], t: number) =>
   kind === 'linear' ? t : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
 export function mirrorBoard(b: Board) {
-  const L = ({ '11': 105, '9': 72, '7': 55, '5': 40 } as const)[b.field.size];
+  const L = fieldDims(b.field.size).L;
   const fx = (x: number) => L - x;
-  b.objects.forEach(o => { o.x = fx(o.x); if (o.kind === 'item') o.rot = 180 - o.rot; });
+  b.objects.forEach(o => { o.x = fx(o.x); if (o.kind === 'item') o.rot = (180 - o.rot + 360) % 360; });
   b.frames.forEach(f => Object.values(f).forEach(p => { p.x = fx(p.x); }));
   b.drawings.forEach(d => {
     if (d.kind === 'line') d.pts.forEach(p => { p.x = fx(p.x); });

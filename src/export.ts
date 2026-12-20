@@ -1,15 +1,21 @@
-import { jsPDF } from 'jspdf';
 import type { Board, Project, Settings } from './types';
 import { render } from './render';
 import { viewRect } from './geometry';
 import { ease, stepCount } from './store';
 import { saveBlob } from './platform';
 import { T } from './i18n';
+import { reportPDF, reportDOCX, type Report, type Block } from './report';
 
 export type Aspect = 'board' | '16:9' | '4:3' | '1:1' | '4:5' | '9:16';
+export type ImageFormat = Settings['imageFormat'];
+export type VideoFormat = Settings['videoFormat'];
+export type DocFormat = Settings['docFormat'];
+
+/** Exports use the board's saved orientation (auto → horizontal). */
+const isVert = (b: Board) => !b.field.autoOrient && b.field.vertical;
 
 export function aspectRatio(b: Board, a: Aspect): number {
-  if (a === 'board') { const r = viewRect(b.field); return b.field.vertical ? r.h / r.w : r.w / r.h; }
+  if (a === 'board') { const r = viewRect(b.field); return isVert(b) ? r.h / r.w : r.w / r.h; }
   const [x, y] = a.split(':').map(Number);
   return x / y;
 }
@@ -21,40 +27,40 @@ export function sizeFor(b: Board, a: Aspect, height: number) {
   return { w: w - (w % 2), h: h - (h % 2) };
 }
 
-export function renderBoard(p: Project, b: Board, s: Settings, w: number, h: number, step: number, anim: { k: number; t: number } | null = null, canvas?: HTMLCanvasElement) {
+export function renderBoard(p: Project, b: Board, s: Settings, w: number, h: number, step: number, anim: { k: number; t: number } | null = null, canvas?: HTMLCanvasElement, mode: 'export' | 'play' = 'export') {
   const c = canvas || document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d')!;
-  render(ctx, w, h, 1, { project: p, board: b, settings: s, step, anim, mode: 'export' });
+  render(ctx, w, h, 1, { project: p, board: b, settings: s, step, anim, mode, vertical: isVert(b) });
   return c;
 }
 
-const fileBase = (b: Board) => (b.notes.title || b.name || 'skema').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_') || 'skema';
+export const fileBase = (name: string) => name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_') || 'skema';
+const boardBase = (b: Board) => fileBase(b.notes.title || b.name || 'skema');
 
-export async function exportPNG(p: Project, b: Board, s: Settings, aspect: Aspect, step: number) {
+const IMG_MIME: Record<ImageFormat, [string, string]> = { png: ['image/png', 'png'], jpeg: ['image/jpeg', 'jpg'], webp: ['image/webp', 'webp'] };
+
+export async function exportImage(p: Project, b: Board, s: Settings, aspect: Aspect, step: number, fmt: ImageFormat) {
   const { w, h } = sizeFor(b, aspect, s.imageHeight);
   const c = renderBoard(p, b, s, w, h, step);
-  const blob: Blob = await new Promise(r => c.toBlob(x => r(x!), 'image/png'));
-  return saveBlob(blob, `${fileBase(b)}.png`, 'PNG');
+  const [mime, ext] = IMG_MIME[fmt];
+  const blob: Blob = await new Promise((r, j) => c.toBlob(x => (x ? r(x) : j(new Error('encode'))), mime, 0.93));
+  return saveBlob(blob, `${boardBase(b)}.${ext}`, ext.toUpperCase());
 }
 
-export function videoMime(): { mime: string; ext: string } {
-  const cands = [
-    ['video/mp4;codecs=avc1.42E01E', 'mp4'], ['video/mp4', 'mp4'],
-    ['video/webm;codecs=vp9', 'webm'], ['video/webm;codecs=vp8', 'webm'], ['video/webm', 'webm'],
-  ];
+export function videoMime(pref: 'mp4' | 'webm'): { mime: string; ext: string } {
+  const mp4 = [['video/mp4;codecs=avc1.42E01E', 'mp4'], ['video/mp4', 'mp4']];
+  const webm = [['video/webm;codecs=vp9', 'webm'], ['video/webm;codecs=vp8', 'webm'], ['video/webm', 'webm']];
+  const cands = pref === 'mp4' ? [...mp4, ...webm] : [...webm, ...mp4];
   for (const [m, e] of cands) if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) return { mime: m, ext: e };
-  return { mime: '', ext: 'webm' };
+  return { mime: '', ext: pref };
 }
 
-export async function exportVideo(p: Project, b: Board, s: Settings, aspect: Aspect, onProgress: (f: number) => void, signal: { cancel: boolean }) {
-  const { w, h } = sizeFor(b, aspect, s.videoHeight);
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const ctx = c.getContext('2d')!;
+function timeline(b: Board, s: Settings) {
   const steps = stepCount(b);
   const hold0 = 0.8, hold1 = 1.4, dur = s.stepDuration;
   const total = hold0 + Math.max(0, steps - 1) * dur + hold1;
-  const draw = (time: number) => {
+  const at = (time: number) => {
     let step = 0; let anim: { k: number; t: number } | null = null;
     const tt = time - hold0;
     if (tt > 0) {
@@ -62,11 +68,21 @@ export async function exportVideo(p: Project, b: Board, s: Settings, aspect: Asp
       if (k >= steps - 1) step = steps - 1;
       else { anim = { k, t: ease(s.easing, (tt - k * dur) / dur) }; step = k; }
     }
-    render(ctx, w, h, 1, { project: p, board: b, settings: s, step, anim, mode: 'play' });
+    return { step, anim };
   };
+  return { total, at };
+}
+
+export async function exportVideo(p: Project, b: Board, s: Settings, aspect: Aspect, fmt: VideoFormat, onProgress: (f: number) => void, signal: { cancel: boolean }) {
+  if (fmt === 'gif') return exportGIF(p, b, s, aspect, onProgress, signal);
+  const { w, h } = sizeFor(b, aspect, s.videoHeight);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d')!;
+  const tl = timeline(b, s);
+  const draw = (time: number) => { const f = tl.at(time); render(ctx, w, h, 1, { project: p, board: b, settings: s, step: f.step, anim: f.anim, mode: 'play', vertical: isVert(b) }); };
   draw(0);
-  const { mime, ext } = videoMime();
-  if (!mime || typeof (c as any).captureStream !== 'function') throw new Error(T('Ky pajisje nuk mbështet regjistrimin e videos.', 'This device cannot record video.'));
+  const { mime, ext } = videoMime(fmt);
+  if (!mime || typeof (c as any).captureStream !== 'function') throw new Error(T('Ky pajisje nuk mbështet regjistrimin e videos. Provo GIF.', 'This device cannot record video. Try GIF.'));
   const stream = (c as any).captureStream(s.videoFps) as MediaStream;
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Math.round(w * h * s.videoFps * 0.12) });
   const chunks: Blob[] = [];
@@ -77,8 +93,8 @@ export async function exportVideo(p: Project, b: Board, s: Settings, aspect: Asp
   await new Promise<void>(resolve => {
     const tick = () => {
       const el = (performance.now() - t0) / 1000;
-      if (signal.cancel || el >= total) { draw(Math.min(el, total)); resolve(); return; }
-      draw(el); onProgress(el / total);
+      if (signal.cancel || el >= tl.total) { draw(Math.min(el, tl.total)); resolve(); return; }
+      draw(el); onProgress(el / tl.total);
       setTimeout(tick, 1000 / s.videoFps);
     };
     tick();
@@ -89,158 +105,94 @@ export async function exportVideo(p: Project, b: Board, s: Settings, aspect: Asp
   if (signal.cancel) return null;
   onProgress(1);
   const blob = new Blob(chunks, { type: mime.split(';')[0] });
-  return saveBlob(blob, `${fileBase(b)}.${ext}`, 'Video');
+  return saveBlob(blob, `${boardBase(b)}.${ext}`, 'Video');
 }
 
-// ---------------- PDF ----------------
+async function exportGIF(p: Project, b: Board, s: Settings, aspect: Aspect, onProgress: (f: number) => void, signal: { cancel: boolean }) {
+  const { GIFEncoder, quantize, applyPalette } = await import('gifenc');
+  const height = Math.min(s.videoHeight, 540);
+  const { w, h } = sizeFor(b, aspect, height);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  const tl = timeline(b, s);
+  const fps = 15;
+  const frames = Math.ceil(tl.total * fps);
+  const gif = GIFEncoder();
+  let palette: number[][] | null = null;
+  for (let i = 0; i <= frames; i++) {
+    if (signal.cancel) return null;
+    const f = tl.at(i / fps);
+    render(ctx, w, h, 1, { project: p, board: b, settings: s, step: f.step, anim: f.anim, mode: 'play', vertical: isVert(b) });
+    const data = ctx.getImageData(0, 0, w, h).data;
+    if (!palette || i % 8 === 0) palette = quantize(data, 256);
+    gif.writeFrame(applyPalette(data, palette), w, h, { palette, delay: Math.round(1000 / fps) });
+    onProgress(i / frames);
+    if (i % 3 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  gif.finish();
+  const blob = new Blob([gif.bytes() as any], { type: 'image/gif' });
+  return saveBlob(blob, `${boardBase(b)}.gif`, 'GIF');
+}
+
+// ---------------- documents ----------------
 export type DocTemplate = 'exercise' | 'landscape' | 'all' | 'steps' | 'session';
 
-const NAVY: [number, number, number] = [11, 18, 32];
-const LIME: [number, number, number] = [184, 245, 59];
-
-function header(doc: jsPDF, s: Settings, p: Project, title: string, pageW: number) {
-  doc.setFillColor(...NAVY); doc.rect(0, 0, pageW, 24, 'F');
-  doc.setFillColor(...LIME); doc.rect(0, 24, pageW, 1.2, 'F');
-  const crest = s.clubCrest || p.teams.home.crest;
-  let x = 10;
-  if (crest) { try { doc.addImage(crest, 'PNG', 10, 4, 16, 16); x = 30; } catch { /* bad image */ } }
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
-  doc.text(title || T('Ushtrim', 'Drill'), x, 12);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
-  doc.setTextColor(200, 210, 225);
-  doc.text(s.clubName || p.teams.home.name, x, 18.5);
-  doc.text(new Date().toLocaleDateString(), pageW - 10, 12, { align: 'right' });
-  doc.setTextColor(...LIME); doc.setFont('helvetica', 'bold'); doc.setFontSize(8);
-  doc.text('FOOTBALL TACTICS', pageW - 10, 18.5, { align: 'right' });
-}
-
-function footer(doc: jsPDF, pageW: number, pageH: number) {
-  doc.setFontSize(7.5); doc.setTextColor(140, 150, 165); doc.setFont('helvetica', 'normal');
-  doc.text(T('Krijuar me Football Tactics', 'Made with Football Tactics'), 10, pageH - 6);
-  doc.text(String(doc.getNumberOfPages()), pageW - 10, pageH - 6, { align: 'right' });
-}
-
-function boardImage(p: Project, b: Board, s: Settings, step: number, wmm: number, hmmMax: number) {
+/** Board picture for documents (JPEG data URL + size in mm). */
+export function boardShot(p: Project, b: Board, s: Settings, step: number, wmm: number, hmmMax = 999) {
   const r = aspectRatio(b, 'board');
   let wm = wmm, hm = wm / r;
   if (hm > hmmMax) { hm = hmmMax; wm = hm * r; }
-  const px = 9; // px per mm
+  const px = 9;
   const c = renderBoard(p, b, s, Math.round(wm * px), Math.round(hm * px), step);
-  return { data: c.toDataURL('image/jpeg', 0.9), wm, hm };
+  return { data: c.toDataURL('image/jpeg', 0.9), w: wm, h: hm };
 }
 
-function section(doc: jsPDF, label: string, text: string, x: number, y: number, w: number): number {
-  if (!text.trim()) return y;
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...NAVY);
-  doc.text(label.toUpperCase(), x, y);
-  doc.setDrawColor(...LIME); doc.setLineWidth(0.8); doc.line(x, y + 1.4, x + 12, y + 1.4);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(40, 48, 60);
-  const lines = doc.splitTextToSize(text, w);
-  doc.text(lines, x, y + 6.5);
-  return y + 6.5 + lines.length * 4.6 + 4;
-}
-
-function notesBlock(doc: jsPDF, b: Board, x: number, y: number, w: number) {
+export function notesBlocks(b: Board): Block[] {
   const n = b.notes;
-  y = section(doc, T('Përshkrimi', 'Description'), n.description, x, y, w);
-  y = section(doc, T('Objektivat', 'Objectives'), n.objectives, x, y, w);
-  y = section(doc, T('Pikat e trajnerit', 'Coaching points'), n.coaching, x, y, w);
-  const facts = [
-    [T('Kohëzgjatja', 'Duration'), n.duration], [T('Lojtarët', 'Players'), n.players], [T('Pajisjet', 'Equipment'), n.equipment],
-  ].filter(f => f[1].trim());
-  if (facts.length) {
-    const cw = w / facts.length;
-    doc.setFillColor(241, 245, 249); doc.roundedRect(x, y - 2, w, 16, 2, 2, 'F');
-    facts.forEach(([k, v], i) => {
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(100, 116, 139);
-      doc.text(k.toUpperCase(), x + 4 + i * cw, y + 3.5);
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(15, 23, 42);
-      doc.text(doc.splitTextToSize(v, cw - 6)[0], x + 4 + i * cw, y + 9.5);
-    });
-    y += 20;
-  }
-  return y;
-}
-
-export async function exportPDF(p: Project, cur: Board, s: Settings, tpl: DocTemplate) {
-  const landscape = tpl === 'landscape';
-  const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
-  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
-  const M = 10;
-  const lastStep = stepCount(cur) - 1;
-
-  if (tpl === 'exercise' || tpl === 'landscape') {
-    header(doc, s, p, cur.notes.title || cur.name, W);
-    const img = boardImage(p, cur, s, 0, W - M * 2, landscape ? H - 50 : 125);
-    doc.addImage(img.data, 'JPEG', (W - img.wm) / 2, 30, img.wm, img.hm);
-    if (!landscape) notesBlock(doc, cur, M, 30 + img.hm + 9, W - M * 2);
-    footer(doc, W, H);
-  } else if (tpl === 'all') {
-    p.boards.forEach((b, i) => {
-      if (i % 2 === 0) { if (i) doc.addPage(); header(doc, s, p, p.name, W); }
-      const top = i % 2 === 0 ? 32 : 32 + (H - 42) / 2;
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...NAVY);
-      doc.text(`${i + 1}. ${b.notes.title || b.name}`, M, top);
-      const img = boardImage(p, b, s, b.type === 'animated' ? stepCount(b) - 1 : 0, 110, 72);
-      doc.addImage(img.data, 'JPEG', M, top + 3, img.wm, img.hm);
-      const tx = M + img.wm + 6;
-      notesBlockCompact(doc, b, tx, top + 7, W - tx - M);
-      if (i % 2 === 1 || i === p.boards.length - 1) footer(doc, W, H);
-    });
-  } else if (tpl === 'steps') {
-    header(doc, s, p, (cur.notes.title || cur.name) + ' – ' + T('hap pas hapi', 'step by step'), W);
-    const cols = 2, gw = (W - M * 2 - 6) / cols;
-    let y = 31;
-    for (let k = 0; k <= lastStep; k++) {
-      const col = k % cols;
-      const img = boardImage(p, cur, s, k, gw, 80);
-      if (col === 0 && k > 0) y += img.hm + 12;
-      if (y + img.hm > H - 14) { footer(doc, W, H); doc.addPage(); header(doc, s, p, cur.notes.title || cur.name, W); y = 31; }
-      const x = M + col * (gw + 6);
-      doc.setFillColor(...NAVY); doc.roundedRect(x, y, 16, 6, 1.5, 1.5, 'F');
-      doc.setTextColor(...LIME); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
-      doc.text(`${T('HAPI', 'STEP')} ${k + 1}`, x + 8, y + 4.2, { align: 'center' });
-      doc.addImage(img.data, 'JPEG', x, y + 7.5, img.wm, img.hm);
-    }
-    footer(doc, W, H);
-  } else if (tpl === 'session') {
-    header(doc, s, p, p.name, W);
-    let y = 33;
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...NAVY);
-    doc.text(T('Plani i seancës', 'Session plan'), M, y); y += 5;
-    p.boards.forEach((b, i) => {
-      const img = boardImage(p, b, s, 0, 62, 42);
-      if (y + Math.max(img.hm, 30) > H - 14) { footer(doc, W, H); doc.addPage(); header(doc, s, p, p.name, W); y = 33; }
-      doc.addImage(img.data, 'JPEG', M, y, img.wm, img.hm);
-      const tx = M + img.wm + 5;
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...NAVY);
-      doc.text(`${i + 1}. ${b.notes.title || b.name}`, tx, y + 4);
-      const meta = [b.notes.duration, b.notes.players && `${b.notes.players} ${T('lojtarë', 'players')}`].filter(Boolean).join(' · ');
-      if (meta) { doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(100, 116, 139); doc.text(meta, tx, y + 9); }
-      doc.setFontSize(9.5); doc.setTextColor(40, 48, 60);
-      const lines = doc.splitTextToSize(b.notes.description || '', W - tx - M).slice(0, 5);
-      doc.text(lines, tx, y + 14);
-      y += Math.max(img.hm, 30) + 6;
-    });
-    footer(doc, W, H);
-  }
-  const blob = doc.output('blob');
-  return saveBlob(blob, `${fileBase(tpl === 'all' || tpl === 'session' ? { ...cur, notes: { ...cur.notes, title: p.name } } : cur)}.pdf`, 'PDF');
-}
-
-function notesBlockCompact(doc: jsPDF, b: Board, x: number, y: number, w: number) {
-  const n = b.notes;
-  const rows: [string, string][] = [
-    [T('Përshkrimi', 'Description'), n.description], [T('Objektivat', 'Objectives'), n.objectives],
-    [T('Kohëzgjatja', 'Duration'), n.duration], [T('Lojtarët', 'Players'), n.players], [T('Pajisjet', 'Equipment'), n.equipment],
+  return [
+    { t: 'field', label: T('Përshkrimi', 'Description'), text: n.description },
+    { t: 'field', label: T('Objektivat', 'Objectives'), text: n.objectives },
+    { t: 'field', label: T('Pikat e trajnerit', 'Coaching points'), text: n.coaching },
+    { t: 'facts', items: [[T('Kohëzgjatja', 'Duration'), n.duration], [T('Lojtarët', 'Players'), n.players], [T('Pajisjet', 'Equipment'), n.equipment]] },
   ];
-  for (const [k, v] of rows) {
-    if (!v.trim()) continue;
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(100, 116, 139); doc.text(k.toUpperCase(), x, y);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(30, 41, 59);
-    const lines = doc.splitTextToSize(v, w).slice(0, 4);
-    doc.text(lines, x, y + 4.5);
-    y += 4.5 + lines.length * 4.2 + 3;
+}
+
+export function boardReport(p: Project, cur: Board, s: Settings, tpl: DocTemplate): Report {
+  const title = cur.notes.title || cur.name;
+  switch (tpl) {
+    case 'landscape':
+      return { title, landscape: true, blocks: [{ t: 'img', ...boardShot(p, cur, s, 0, 273, 160) }] };
+    case 'steps': {
+      const n = stepCount(cur);
+      return { title: title + ' – ' + T('hap pas hapi', 'step by step'), blocks: [
+        { t: 'imgs', cols: 2, items: Array.from({ length: n }, (_, k) => ({ ...boardShot(p, cur, s, k, 90), caption: `${T('HAPI', 'STEP')} ${k + 1}` })) },
+        ...notesBlocks(cur),
+      ] };
+    }
+    case 'all':
+      return { title: p.name, blocks: p.boards.flatMap((b, i) => [
+        { t: 'side', img: boardShot(p, b, s, b.type === 'animated' ? stepCount(b) - 1 : 0, 100), title: `${i + 1}. ${b.notes.title || b.name}`, lines: [
+          [T('Përshkrimi', 'Description'), b.notes.description], [T('Objektivat', 'Objectives'), b.notes.objectives],
+          [T('Kohëzgjatja', 'Duration'), b.notes.duration], [T('Lojtarët', 'Players'), b.notes.players], [T('Pajisjet', 'Equipment'), b.notes.equipment],
+        ] } as Block,
+      ]) };
+    case 'session':
+      return { title: p.name, subtitle: T('Plani i seancës', 'Session plan'), blocks: [
+        { t: 'table', head: ['#', T('Ushtrimi', 'Drill'), T('Kohëzgjatja', 'Duration'), T('Lojtarët', 'Players'), T('Pajisjet', 'Equipment')], widths: [1, 6, 2, 2, 4],
+          rows: p.boards.map((b, i) => [String(i + 1), b.notes.title || b.name, b.notes.duration, b.notes.players, b.notes.equipment]) },
+        ...p.boards.map((b, i) => ({ t: 'side', img: boardShot(p, b, s, 0, 74), title: `${i + 1}. ${b.notes.title || b.name}`, lines: [[T('Përshkrimi', 'Description'), b.notes.description], [T('Pikat e trajnerit', 'Coaching points'), b.notes.coaching]] }) as Block),
+      ] };
+    default:
+      return { title, blocks: [{ t: 'img', ...boardShot(p, cur, s, 0, 186, 125) }, ...notesBlocks(cur)] };
   }
+}
+
+export async function saveReport(r: Report, p: Project, s: Settings, fmt: DocFormat, name: string) {
+  const blob = fmt === 'docx' ? await reportDOCX(r, p, s) : reportPDF(r, p, s);
+  return saveBlob(blob, `${fileBase(name)}.${fmt}`, fmt === 'docx' ? 'Word' : 'PDF');
+}
+
+export async function exportDoc(p: Project, cur: Board, s: Settings, tpl: DocTemplate, fmt: DocFormat) {
+  const r = boardReport(p, cur, s, tpl);
+  return saveReport(r, p, s, fmt, tpl === 'all' || tpl === 'session' ? p.name : (cur.notes.title || cur.name));
 }

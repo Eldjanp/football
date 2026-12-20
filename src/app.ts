@@ -1,45 +1,45 @@
 import type {
-  Board, DrawObj, ItemType, LineObj, LineStyle, MovableObj, PathMode, Project, Pt, Settings, ShapeObj, TeamId, TextObj, Tool,
+  Board, DrawObj, ItemObj, ItemType, LineObj, LineStyle, MovableObj, PathMode, PlayerObj, Project, Pt, Settings, ShapeObj, TeamId, TextObj, Tool,
 } from './types';
 import {
   History, autosave, cloneBoard, defaultField, ease, loadProject, loadSettings, mirrorBoard, newBoard, newProject,
   normalizeProject, posAt, saveSettings, setPos, stepCount, uid,
 } from './store';
-import { render, tokenR, itemExtent, lineWidthPx, textBox, drawItemIcon, drawPlayerIcon, ACCENT } from './render';
+import { render, tokenR, itemExtent, lineWidthPx, textBox, drawItemIcon, drawPlayerIcon, objHandles, playerKit, ACCENT } from './render';
 import { type View, dist, distToPoly, samplePath, simplify, toScreen, toWorld, fieldDims } from './geometry';
 import { icon, lineStyleIcon, pathModeIcon } from './icons';
 import { T, setLang } from './i18n';
-import { h, iconBtn, toast, modal, promptDialog, confirmDialog, choiceDialog, seg, field, swatches } from './ui';
-import { FORMATIONS, applyFormation, makeItem, makePlayer } from './templates';
+import { h, iconBtn, toast, promptDialog, confirmDialog, choiceDialog, seg, field, swatches, modal } from './ui';
+import { FORMATIONS, applyFormation, makePlayer } from './templates';
+import { ITEM_DEFS, ITEM_CATS, ITEM_COLORS, itemDef, itemName, makeItem, isPersonItem } from './items';
 import { pickFile, isNative, saveBlob } from './platform';
 import { openFieldDialog, openBoardsDialog, openShareDialog, openSettingsDialog, openTeamDialog, openLibraryDialog } from './dialogs';
+import { escapeHtml } from './util';
 
-type Pending = { kind: 'player'; team: TeamId; num: number } | { kind: 'item'; type: ItemType } | null;
+export type Pending =
+  | { kind: 'player'; team: TeamId; num: number }
+  | { kind: 'item'; type: ItemType; variant: string; color: string }
+  | null;
+
 type Drag =
   | { kind: 'move'; id: string; off: Pt; moved: boolean }
   | { kind: 'draw-move'; id: string; last: Pt; moved: boolean }
   | { kind: 'handle'; id: string; idx: number; moved: boolean }
+  | { kind: 'rotate'; id: string; moved: boolean }
+  | { kind: 'resize'; id: string; d0: number; s0: number; moved: boolean }
   | { kind: 'line'; pts: Pt[] }
   | { kind: 'shape'; a: Pt; b: Pt }
   | { kind: 'erase' }
   | null;
 
-export const ITEM_TYPES: { type: ItemType; name: () => string }[] = [
-  { type: 'ball', name: () => T('Top', 'Ball') },
-  { type: 'cone', name: () => T('Kon', 'Cone') },
-  { type: 'disc', name: () => T('Disk', 'Disc') },
-  { type: 'pole', name: () => T('Shtyllë', 'Pole') },
-  { type: 'flag', name: () => T('Flamur', 'Flag') },
-  { type: 'goal', name: () => T('Portë', 'Goal') },
-  { type: 'minigoal', name: () => T('Portë e vogël', 'Mini goal') },
-  { type: 'ladder', name: () => T('Shkallë', 'Ladder') },
-  { type: 'hurdle', name: () => T('Pengesë', 'Hurdle') },
-  { type: 'mannequin', name: () => T('Manekin', 'Mannequin') },
-  { type: 'ring', name: () => T('Rreth', 'Ring') },
-  { type: 'coach', name: () => T('Trajner', 'Coach') },
-  { type: 'neutral', name: () => T('Joker', 'Joker') },
-  { type: 'ballbag', name: () => T('Thes topash', 'Ball bag') },
-];
+type Hit =
+  | { type: 'handle'; id: string; idx: number }
+  | { type: 'h-del' | 'h-rot' | 'h-size'; id: string }
+  | { type: 'obj'; id: string }
+  | null;
+
+export type PanelTab = 'team' | 'items' | 'props' | 'notes';
+export type AppView = 'board' | 'plan' | 'squad' | 'matchday';
 
 export const LINE_STYLES: { id: LineStyle; name: () => string }[] = [
   { id: 'run', name: () => T('Vrapim', 'Run') },
@@ -50,6 +50,8 @@ export const LINE_STYLES: { id: LineStyle; name: () => string }[] = [
   { id: 'plain', name: () => T('Vijë', 'Line') },
   { id: 'dashed', name: () => T('Vijë e ndërprerë', 'Dashed line') },
 ];
+
+export const KIT_COLORS = ['#ffffff', '#111827', '#dc2626', '#1d4ed8', '#0ea5e9', '#16a34a', '#facc15', '#f97316', '#7c3aed', '#be185d', '#78350f', '#9ca3af'];
 
 export class App {
   project: Project;
@@ -67,16 +69,21 @@ export class App {
   textSize = 12;
   selectedId: string | null = null;
   pending: Pending = null;
-  tab: 'team' | 'items' | 'props' | 'notes' = 'team';
+  tab: PanelTab = 'team';
+  tabL: PanelTab = 'team';
   teamTab: TeamId = 'home';
+  itemCat = 'cones';
+  itemColors: Partial<Record<ItemType, string>> = {};
   playing = false;
   anim: { k: number; t: number } | null = null;
   playT0 = 0;
   dirty = false;
   fileHandle: any = null;
-  panelOpen = window.innerWidth > 1100;
+  panelOpen = true;
+  sheetOpen = false;
+  view: AppView = 'board';
 
-  view: View | null = null;
+  vw: View | null = null;
   canvas!: HTMLCanvasElement;
   ctx!: CanvasRenderingContext2D;
   dpr = 1;
@@ -86,6 +93,9 @@ export class App {
   rafPending = false;
   root!: HTMLElement;
   els: Record<string, HTMLElement> = {};
+  penDownAt = 0;
+  activePointer: number | null = null;
+  preview: DrawObj | null = null;
 
   constructor() {
     this.settings = loadSettings();
@@ -94,6 +104,14 @@ export class App {
   }
 
   get board(): Board { return this.project.boards.find(b => b.id === this.project.current) || this.project.boards[0]; }
+  get compact() { return window.innerWidth <= 1100; }
+  /** Effective orientation of the board on this screen. */
+  get vertical(): boolean {
+    const f = this.board.field;
+    if (f.autoOrient) return window.innerHeight > window.innerWidth;
+    return f.vertical;
+  }
+  get split() { return !this.compact && this.vertical && this.view === 'board'; }
 
   // ---------------- boot ----------------
   mount(root: HTMLElement) {
@@ -101,28 +119,34 @@ export class App {
     this.applyTheme();
     root.innerHTML = '';
     const top = h('header', { class: 'topbar' });
-    const rail = h('aside', { class: 'rail' });
-    const opts = h('div', { class: 'toolopts' });
+    const toolbar = h('div', { class: 'toolbar' });
+    const subbar = h('div', { class: 'subbar' });
     this.canvas = h('canvas', { class: 'board-canvas' });
     const hint = h('div', { class: 'stage-hint' });
+    const stage = h('section', { class: 'stage' }, h('div', { class: 'canvas-wrap' }, this.canvas, hint));
+    const sideL = h('aside', { class: 'side side-l' });
+    const side = h('aside', { class: 'side side-r' });
+    const main = h('div', { class: 'main' }, sideL, stage, side);
     const animbar = h('div', { class: 'animbar' });
-    const stage = h('section', { class: 'stage' }, opts, h('div', { class: 'canvas-wrap' }, this.canvas, hint), animbar);
-    const side = h('aside', { class: 'side' });
-    const main = h('main', { class: 'main' }, rail, stage, side);
-    root.append(top, main);
-    this.els = { top, rail, opts, stage, side, animbar, hint, main };
+    const bottomnav = h('nav', { class: 'bottomnav' });
+    const boardView = h('section', { class: 'board-view' }, toolbar, subbar, main, animbar, bottomnav);
+    const page = h('section', { class: 'page-view' });
+    root.append(top, boardView, page);
+    this.els = { top, toolbar, subbar, stage, side, sideL, animbar, hint, main, bottomnav, boardView, page };
     this.ctx = this.canvas.getContext('2d')!;
 
     new ResizeObserver(() => this.resize()).observe(this.canvas.parentElement!);
+    let lastCompact = this.compact, lastVert = this.vertical;
+    window.addEventListener('resize', () => {
+      if (this.compact !== lastCompact || this.vertical !== lastVert) { lastCompact = this.compact; lastVert = this.vertical; this.refreshAll(); }
+    });
     this.bindCanvas();
     this.bindKeys();
     this.refreshAll();
     window.addEventListener('beforeunload', () => autosave(this.project));
   }
 
-  applyTheme() {
-    document.documentElement.dataset.theme = this.settings.theme;
-  }
+  applyTheme() { document.documentElement.dataset.theme = this.settings.theme; }
 
   resize() {
     const wrap = this.canvas.parentElement!;
@@ -142,24 +166,49 @@ export class App {
     requestAnimationFrame(() => { this.rafPending = false; this.draw(); });
   }
 
-  preview: DrawObj | null = null;
   draw() {
-    if (!this.cw) return;
-    this.view = render(this.ctx, this.cw, this.ch, this.dpr, {
+    if (!this.cw || this.view !== 'board') return;
+    this.vw = render(this.ctx, this.cw, this.ch, this.dpr, {
       project: this.project, board: this.board, settings: this.settings,
       step: this.step, anim: this.anim, mode: this.playing ? 'play' : 'edit',
-      selectedId: this.selectedId, preview: this.preview,
+      selectedId: this.selectedId, preview: this.preview, vertical: this.vertical,
     });
   }
 
   refreshAll() {
-    this.renderTop(); this.renderRail(); this.renderOpts(); this.renderSide(); this.renderAnimBar(); this.renderHint();
-    this.els.main.classList.toggle('panel-closed', !this.panelOpen);
+    this.renderTop();
+    const isBoard = this.view === 'board';
+    this.els.boardView.style.display = isBoard ? '' : 'none';
+    this.els.page.style.display = isBoard ? 'none' : '';
+    if (!isBoard) { this.renderPage(); return; }
+    this.renderToolbar(); this.renderSub(); this.renderSide(); this.renderAnimBar(); this.renderHint(); this.renderBottomNav();
+    this.els.main.classList.toggle('split', this.split);
+    this.els.main.classList.toggle('panel-closed', !this.compact && !this.panelOpen);
+    this.els.main.classList.toggle('sheet-open', this.compact && this.sheetOpen);
     this.requestDraw();
   }
 
+  setView(v: AppView) {
+    this.stop();
+    this.view = v;
+    this.refreshAll();
+  }
+
+  async renderPage() {
+    const page = this.els.page;
+    const view = this.view;
+    let mod: any;
+    if (view === 'plan') mod = await import('./views/plan');
+    else if (view === 'squad') mod = await import('./views/squad');
+    else mod = await import('./views/matchday');
+    if (this.view !== view) return;
+    page.innerHTML = '';
+    if (view === 'plan') mod.renderPlan(this, page);
+    else if (view === 'squad') mod.renderSquad(this, page);
+    else mod.renderMatchday(this, page);
+  }
+
   // ---------------- state changes ----------------
-  /** Wrap a mutation with undo history + autosave. */
   commit(fn: () => void, refresh = true) {
     this.history.push(this.project);
     fn();
@@ -168,7 +217,8 @@ export class App {
   changed(refresh = true) {
     this.dirty = true;
     autosave(this.project);
-    if (refresh) { this.renderSide(); this.renderAnimBar(); this.renderTop(); }
+    if (refresh && this.view === 'board') { this.renderSide(); this.renderAnimBar(); this.renderSub(); }
+    this.renderTop();
     this.requestDraw();
   }
   setProject(p: Project, resetHistory = true) {
@@ -192,19 +242,19 @@ export class App {
     this.stop();
     this.project.current = id; this.step = 0; this.selectedId = null;
     autosave(this.project);
+    this.view = 'board';
     this.refreshAll();
   }
 
   setTool(t: Tool) {
     this.tool = t; this.pending = null;
     if (t !== 'select') this.selectedId = null;
-    this.renderRail(); this.renderOpts(); this.renderHint(); this.renderSide(); this.requestDraw();
+    this.renderToolbar(); this.renderSub(); this.renderHint(); this.renderSide(); this.requestDraw();
   }
 
   select(id: string | null) {
     this.selectedId = id;
-    if (id && this.tab !== 'props' && window.innerWidth > 1100) this.tab = 'props';
-    this.renderSide(); this.requestDraw();
+    this.renderSub(); this.renderSide(); this.requestDraw();
   }
 
   // ---------------- objects ----------------
@@ -244,8 +294,8 @@ export class App {
   }
 
   nextNum(team: TeamId): number | null {
-    const used = new Set(this.board.objects.filter(o => o.kind === 'player' && o.team === team).map(o => (o as any).num));
-    const r = this.project.teams[team].roster.find(x => !used.has(x.num));
+    const used = new Set(this.board.objects.filter(o => o.kind === 'player' && o.team === team).map(o => (o as PlayerObj).num));
+    const r = this.project.teams[team].roster.slice().sort((a, b) => a.num - b.num).find(x => !used.has(x.num));
     if (r) return r.num;
     for (let n = 1; n < 100; n++) if (!used.has(n)) return n;
     return null;
@@ -256,13 +306,15 @@ export class App {
     if (!pd) return;
     const b = this.board;
     if (pd.kind === 'player') {
+      const r = this.project.teams[pd.team].roster.find(x => x.num === pd.num);
       const p = makePlayer(pd.team, pd.num, w.x, w.y);
+      if (r?.pos === 'GK') p.gk = true;
       this.commit(() => { b.objects.push(p); });
       const n = this.nextNum(pd.team);
       this.pending = n !== null ? { kind: 'player', team: pd.team, num: n } : null;
     } else {
-      const it = makeItem(pd.type, w.x, w.y);
-      if (pd.type === 'goal' || pd.type === 'minigoal') it.rot = w.x > fieldDims(b.field.size).L / 2 ? 0 : 180;
+      const it = makeItem(pd.type, w.x, w.y, pd.variant, pd.color);
+      if (pd.type === 'goal') it.rot = w.x > fieldDims(b.field.size).L / 2 ? 0 : 180;
       this.commit(() => { b.objects.push(it); });
     }
     this.renderHint(); this.renderSide();
@@ -284,7 +336,6 @@ export class App {
     const k = this.step;
     this.commit(() => {
       if (k === 0) {
-        // fold step 1 positions into base
         const f1 = b.frames[1] || {};
         b.objects.forEach(o => { const p = f1[o.id]; if (p) { o.x = p.x; o.y = p.y; } });
         b.frames.splice(1, 1);
@@ -298,7 +349,6 @@ export class App {
     this.renderAnimBar(); this.requestDraw();
   }
 
-  /** Auto-generate the next step from the arrows drawn in the current step. */
   generateFromArrows() {
     const b = this.board;
     if (b.type !== 'animated') return;
@@ -306,7 +356,7 @@ export class App {
     const lines = b.drawings.filter(d => d.kind === 'line' && d.step === k && ['run', 'pass', 'dribble', 'double'].includes(d.style)) as LineObj[];
     if (!lines.length) { toast(T('Vizato fillimisht shigjeta nga lojtarët ose topi në këtë hap.', 'First draw arrows from players or the ball in this step.')); return; }
     if (k + 1 >= 5 && !b.frames[k + 1]) { toast(T('Ky është hapi i fundit (5).', 'This is the last step (5).')); return; }
-    const v = this.view!;
+    const v = this.vw!;
     const tol = (tokenR(v, this.settings) * 1.8) / v.s;
     let count = 0;
     this.commit(() => {
@@ -317,26 +367,27 @@ export class App {
       const players = b.objects.filter(o => o.kind === 'player');
       for (const l of lines) {
         const start = l.pts[0], end = l.pts[l.pts.length - 1];
-        const pool = l.style === 'pass' || l.style === 'double' ? [...balls, ...players] : [...players, ...balls];
-        let best: MovableObj | null = null; let bd = tol;
-        for (const o of pool) {
-          if (used.has(o.id)) continue;
-          const d = dist(posAt(b, o, k), start);
-          if (d < bd - 0.01 || (best && d <= bd && o.kind === pool[0].kind && best.kind !== pool[0].kind)) { bd = d; best = o; }
-        }
+        const isPass = l.style === 'pass' || l.style === 'double';
+        const nearest = (list: MovableObj[]) => {
+          let best: MovableObj | null = null; let bd = tol;
+          for (const o of list) { if (used.has(o.id)) continue; const d = dist(posAt(b, o, k), start); if (d < bd) { bd = d; best = o; } }
+          return best;
+        };
+        let best: MovableObj | null = nearest(isPass ? balls : players) || nearest(isPass ? players : balls);
         if (!best) continue;
-        if ((l.style === 'pass' || l.style === 'double') && best.kind === 'player') {
-          // the passer is a player: move the ball he owns instead
-          const ball = balls.find(x => !used.has(x.id) && dist(posAt(b, x, k), posAt(b, best!, k)) < tol * 1.4);
+        if (isPass && best.kind === 'player') {
+          const pp = posAt(b, best, k);
+          const ball = balls.find(x => !used.has(x.id) && dist(posAt(b, x, k), pp) < tol * 1.4);
           if (ball) best = ball;
         }
         used.add(best.id);
         f[best.id] = { x: end.x, y: end.y, via: l.id };
         count++;
         if (l.style === 'dribble' && best.kind === 'player') {
-          const ball = balls.find(x => !used.has(x.id) && dist(posAt(b, x, k), posAt(b, best!, k)) < tol * 1.4);
+          const pp = posAt(b, best, k);
+          const ball = balls.find(x => !used.has(x.id) && dist(posAt(b, x, k), pp) < tol * 1.4);
           if (ball) {
-            const bp = posAt(b, ball, k), pp = posAt(b, best, k);
+            const bp = posAt(b, ball, k);
             used.add(ball.id);
             f[ball.id] = { x: end.x + (bp.x - pp.x), y: end.y + (bp.y - pp.y), via: l.id };
           }
@@ -377,7 +428,7 @@ export class App {
     };
     requestAnimationFrame(loop);
   }
-  stop() { if (this.playing) { this.playing = false; this.anim = null; this.renderAnimBar?.(); this.requestDraw(); } }
+  stop() { if (this.playing) { this.playing = false; this.anim = null; this.renderAnimBar(); this.requestDraw(); } }
 
   // ---------------- file ops ----------------
   async newProjectFlow() {
@@ -411,6 +462,7 @@ export class App {
         if (!r) return false;
       }
       this.dirty = false;
+      this.renderTop();
       toast(T('Projekti u ruajt.', 'Project saved.'), 'ok');
       return true;
     } catch (e: any) {
@@ -439,7 +491,38 @@ export class App {
     }
   }
 
+  async open3D() {
+    this.stop();
+    try {
+      const m = await import('./three3d');
+      m.open3D(this);
+    } catch (e: any) {
+      toast(T('Pamja 3D nuk u hap: ', '3D view failed: ') + (e?.message || e), 'err');
+    }
+  }
+
   // ======================= RENDER UI =======================
+  menuActions() {
+    return [
+      { ic: 'new', label: T('Projekt i ri', 'New project'), fn: () => this.newProjectFlow() },
+      { ic: 'open', label: T('Hap projekt', 'Open project'), fn: () => this.openProject() },
+      { ic: 'save', label: T('Ruaj', 'Save'), fn: () => this.saveProject(false) },
+      { ic: 'saveas', label: T('Ruaj si…', 'Save as…'), fn: () => this.saveProject(true) },
+      { ic: 'boards', label: T('Skemat', 'Boards'), fn: () => openBoardsDialog(this) },
+      { ic: 'field', label: T('Fusha', 'Field'), fn: () => openFieldDialog(this) },
+      { ic: 'library', label: T('Biblioteka', 'Library'), fn: () => openLibraryDialog(this) },
+      { ic: 'cube', label: T('Pamja 3D', '3D view'), fn: () => this.open3D() },
+      { ic: 'share', label: T('Eksporto', 'Export'), fn: () => openShareDialog(this) },
+      { ic: 'settings', label: T('Cilësimet', 'Settings'), fn: () => openSettingsDialog(this) },
+    ];
+  }
+
+  openMenuSheet() {
+    let close = () => {};
+    const list = h('div', { class: 'menu-sheet' }, ...this.menuActions().map(a => h('button', { class: 'menu-item', html: icon(a.ic, 22) + `<span>${a.label}</span>`, onclick: () => { close(); a.fn(); } })));
+    close = modal(T('Menyja', 'Menu'), list, [], { cls: 'sheet' });
+  }
+
   renderTop() {
     const t = this.els.top;
     t.innerHTML = '';
@@ -447,91 +530,163 @@ export class App {
       const n = await promptDialog(T('Emri i projektit', 'Project name'), this.project.name);
       if (n !== null && n.trim()) this.commit(() => { this.project.name = n.trim(); });
     } }, this.project.name + (this.dirty ? ' •' : ''));
-    t.append(
-      h('div', { class: 'brand' }, h('span', { class: 'brand-logo', html: icon('logo', 26) }), h('span', { class: 'brand-name' }, h('b', {}, 'Football'), ' Tactics'), nameBtn),
-      h('nav', { class: 'top-actions' },
-        iconBtn('new', T('Projekt i ri', 'New project'), () => this.newProjectFlow(), { label: T('I ri', 'New') }),
-        iconBtn('open', T('Hap projekt', 'Open project'), () => this.openProject(), { label: T('Hap', 'Open') }),
-        iconBtn('save', T('Ruaj (Ctrl+S)', 'Save (Ctrl+S)'), () => this.saveProject(false), { label: T('Ruaj', 'Save') }),
-        iconBtn('saveas', T('Ruaj si…', 'Save as…'), () => this.saveProject(true), { label: T('Ruaj si', 'Save as'), cls: 'hide-sm' }),
+    const nav = h('nav', { class: 'nav-tabs' }, ...([
+      { id: 'board', ic: 'field', label: T('Tabela', 'Board') },
+      { id: 'plan', ic: 'calendar', label: T('Stërvitja', 'Training') },
+      { id: 'squad', ic: 'roster', label: T('Lojtarët', 'Squad') },
+      { id: 'matchday', ic: 'star', label: 'Matchday' },
+    ] as const).map(n => h('button', { class: this.view === n.id ? 'on' : '', title: n.label, onclick: () => this.setView(n.id), html: icon(n.ic, 18) + `<span>${n.label}</span>` })));
+    const actions = h('div', { class: 'top-actions' });
+    if (this.compact) {
+      actions.append(
+        iconBtn('save', T('Ruaj', 'Save'), () => this.saveProject(false)),
+        iconBtn('share', T('Eksporto', 'Export'), () => openShareDialog(this), { cls: 'accent' }),
+        iconBtn('menu', T('Menyja', 'Menu'), () => this.openMenuSheet()),
+      );
+    } else {
+      actions.append(
+        iconBtn('new', T('Projekt i ri', 'New project'), () => this.newProjectFlow()),
+        iconBtn('open', T('Hap projekt', 'Open project'), () => this.openProject()),
+        iconBtn('save', T('Ruaj (Ctrl+S)', 'Save (Ctrl+S)'), () => this.saveProject(false)),
+        iconBtn('saveas', T('Ruaj si…', 'Save as…'), () => this.saveProject(true)),
         h('span', { class: 'sep' }),
         iconBtn('boards', T('Skemat e projektit', 'Project boards'), () => openBoardsDialog(this), { label: T('Skemat', 'Boards') }),
         iconBtn('field', T('Fusha', 'Field'), () => openFieldDialog(this), { label: T('Fusha', 'Field') }),
         iconBtn('library', T('Biblioteka & shabllonet', 'Library & templates'), () => openLibraryDialog(this), { label: T('Biblioteka', 'Library') }),
+        iconBtn('cube', T('Pamja 3D', '3D view'), () => this.open3D(), { label: '3D' }),
         iconBtn('share', T('Eksporto & ndaj', 'Export & share'), () => openShareDialog(this), { label: T('Eksporto', 'Export'), cls: 'accent' }),
         h('span', { class: 'sep' }),
-        iconBtn('settings', T('Cilësimet', 'Settings'), () => openSettingsDialog(this), { label: '' }),
-        iconBtn('panel', T('Paneli anësor', 'Side panel'), () => { this.panelOpen = !this.panelOpen; this.els.main.classList.toggle('panel-closed', !this.panelOpen); setTimeout(() => this.resize(), 260); }, { active: this.panelOpen }),
-      ),
+        iconBtn('settings', T('Cilësimet', 'Settings'), () => openSettingsDialog(this)),
+      );
+      if (this.view === 'board') actions.append(iconBtn('panel', T('Paneli anësor', 'Side panel'), () => { this.panelOpen = !this.panelOpen; this.refreshAll(); }, { active: this.panelOpen }));
+    }
+    t.append(
+      h('div', { class: 'brand' }, h('span', { class: 'brand-logo', html: icon('logo', 26) }), h('span', { class: 'brand-name' }, h('b', {}, 'Football'), ' Tactics'), nameBtn),
+      nav, actions,
     );
   }
 
-  renderRail() {
-    const r = this.els.rail;
+  /** Main tools row (under the program name). */
+  renderToolbar() {
+    const r = this.els.toolbar;
     r.innerHTML = '';
     const tools: { id: Tool; ic: string; name: string; key: string }[] = [
-      { id: 'select', ic: 'select', name: T('Zgjidh / lëviz', 'Select / move'), key: 'V' },
-      { id: 'line', ic: 'line', name: T('Shigjeta & vija', 'Arrows & lines'), key: 'L' },
+      { id: 'select', ic: 'select', name: T('Zgjidh', 'Select'), key: 'V' },
+      { id: 'line', ic: 'line', name: T('Shigjeta', 'Arrows'), key: 'L' },
       { id: 'shape', ic: 'shape', name: T('Zona', 'Zones'), key: 'Z' },
       { id: 'text', ic: 'text', name: T('Tekst', 'Text'), key: 'T' },
       { id: 'eraser', ic: 'eraser', name: T('Gomë', 'Eraser'), key: 'E' },
     ];
-    tools.forEach(tl => r.append(iconBtn(tl.ic, `${tl.name} (${tl.key})`, () => this.setTool(tl.id), { active: this.tool === tl.id && !this.pending })));
-    r.append(h('div', { class: 'rail-sep' }));
-    r.append(iconBtn('undo', T('Zhbëj (Ctrl+Z)', 'Undo (Ctrl+Z)'), () => this.undo()));
-    r.append(iconBtn('redo', T('Ribëj (Ctrl+Y)', 'Redo (Ctrl+Y)'), () => this.redo()));
-    r.append(h('div', { class: 'rail-sep' }));
-    r.append(iconBtn('clear', T('Pastro skemën', 'Clear board'), async () => {
-      if (await confirmDialog(T('Të fshihen të gjithë lojtarët, pajisjet dhe vizatimet nga kjo skemë?', 'Delete all players, equipment and drawings from this board?'), T('Pastro', 'Clear'), true))
-        this.commit(() => { const b = this.board; b.objects = []; b.drawings = []; b.frames = [{}]; this.step = 0; this.selectedId = null; });
-    }));
-    r.append(h('div', { class: 'rail-grow' }));
-    r.append(iconBtn('cube', T('Pamja 3D (së shpejti)', '3D view (coming soon)'), () => toast(T('Pamja 3D do të vijë në versionin e ardhshëm.', '3D view is coming in the next version.')), { cls: 'soon' }));
+    const lbl = (s: string) => (window.innerWidth < 520 || window.innerHeight < 560 ? '' : s);
+    const grp = h('div', { class: 'tb-grp' });
+    tools.forEach(tl => grp.append(iconBtn(tl.ic, `${tl.name} (${tl.key})`, () => this.setTool(tl.id), { active: this.tool === tl.id && !this.pending, label: lbl(tl.name) })));
+    r.append(grp);
+    r.append(h('div', { class: 'tb-grp' },
+      iconBtn('undo', T('Zhbëj (Ctrl+Z)', 'Undo (Ctrl+Z)'), () => this.undo(), { label: this.compact ? '' : T('Zhbëj', 'Undo') }),
+      iconBtn('redo', T('Ribëj (Ctrl+Y)', 'Redo (Ctrl+Y)'), () => this.redo(), { label: this.compact ? '' : T('Ribëj', 'Redo') }),
+    ));
+    r.append(h('div', { class: 'tb-grp' },
+      iconBtn('clear', T('Pastro skemën', 'Clear board'), async () => {
+        if (await confirmDialog(T('Të fshihen të gjithë lojtarët, pajisjet dhe vizatimet nga kjo skemë?', 'Delete all players, equipment and drawings from this board?'), T('Pastro', 'Clear'), true))
+          this.commit(() => { const b = this.board; b.objects = []; b.drawings = []; b.frames = [{}]; this.step = 0; this.selectedId = null; });
+      }, { label: this.compact ? '' : T('Pastro', 'Clear') }),
+    ));
+    if (this.compact) r.append(h('div', { class: 'tb-grp' }, iconBtn('cube', '3D', () => this.open3D(), { label: '3D' })));
   }
 
-  renderOpts() {
-    const o = this.els.opts;
+  /** Sub-options of the active tool (or of the selected object). */
+  renderSub() {
+    const o = this.els.subbar;
+    if (!o) return;
     o.innerHTML = '';
+    o.classList.remove('idle');
     const grp = (...c: Node[]) => h('div', { class: 'opt-grp' }, ...c);
+    const label = (s: string) => h('span', { class: 'opt-lbl' }, s);
     const colorRow = () => swatches(this.color, c => { this.color = c; });
     if (this.tool === 'line') {
-      o.append(grp(...LINE_STYLES.map(s => h('button', { class: `opt ${this.lineStyle === s.id ? 'on' : ''}`, title: s.name(), html: lineStyleIcon(s.id), onclick: () => { this.lineStyle = s.id; this.renderOpts(); } }))));
+      o.append(grp(...LINE_STYLES.map(s => h('button', { class: `opt ${this.lineStyle === s.id ? 'on' : ''}`, title: s.name(), html: lineStyleIcon(s.id), onclick: () => { this.lineStyle = s.id; this.renderSub(); } }))));
       o.append(grp(...(['straight', 'curve', 'free'] as PathMode[]).map(m => h('button', {
         class: `opt ${this.pathMode === m ? 'on' : ''}`, title: m === 'straight' ? T('E drejtë', 'Straight') : m === 'curve' ? T('E lakuar', 'Curved') : T('Dorë e lirë', 'Freehand'),
-        html: pathModeIcon(m), onclick: () => { this.pathMode = m; this.renderOpts(); },
+        html: pathModeIcon(m), onclick: () => { this.pathMode = m; this.renderSub(); },
       }))));
-      o.append(grp(...[2, 3, 5].map(w => h('button', { class: `opt w ${this.width === w ? 'on' : ''}`, title: T('Trashësia', 'Thickness'), onclick: () => { this.width = w; this.renderOpts(); } }, h('i', { style: { height: w + 'px' } })))));
+      o.append(grp(...[2, 3, 5].map(w => h('button', { class: `opt w ${this.width === w ? 'on' : ''}`, title: T('Trashësia', 'Thickness'), onclick: () => { this.width = w; this.renderSub(); } }, h('i', { style: { height: w + 'px' } })))));
       o.append(grp(colorRow()));
-    } else if (this.tool === 'shape') {
+      return;
+    }
+    if (this.tool === 'shape') {
       o.append(grp(
-        h('button', { class: `opt ${this.shapeKind === 'rect' ? 'on' : ''}`, onclick: () => { this.shapeKind = 'rect'; this.renderOpts(); } }, T('Drejtkëndësh', 'Rectangle')),
-        h('button', { class: `opt ${this.shapeKind === 'ellipse' ? 'on' : ''}`, onclick: () => { this.shapeKind = 'ellipse'; this.renderOpts(); } }, T('Elips', 'Ellipse')),
+        h('button', { class: `opt ${this.shapeKind === 'rect' ? 'on' : ''}`, onclick: () => { this.shapeKind = 'rect'; this.renderSub(); } }, T('Drejtkëndësh', 'Rectangle')),
+        h('button', { class: `opt ${this.shapeKind === 'ellipse' ? 'on' : ''}`, onclick: () => { this.shapeKind = 'ellipse'; this.renderSub(); } }, T('Elips', 'Ellipse')),
       ));
       o.append(grp(
-        h('button', { class: `opt ${this.shapeFill ? 'on' : ''}`, onclick: () => { this.shapeFill = !this.shapeFill; this.renderOpts(); } }, T('Mbushje', 'Fill')),
-        h('button', { class: `opt ${this.shapeDashed ? 'on' : ''}`, onclick: () => { this.shapeDashed = !this.shapeDashed; this.renderOpts(); } }, T('E ndërprerë', 'Dashed')),
+        h('button', { class: `opt ${this.shapeFill ? 'on' : ''}`, onclick: () => { this.shapeFill = !this.shapeFill; this.renderSub(); } }, T('Mbushje', 'Fill')),
+        h('button', { class: `opt ${this.shapeDashed ? 'on' : ''}`, onclick: () => { this.shapeDashed = !this.shapeDashed; this.renderSub(); } }, T('E ndërprerë', 'Dashed')),
       ));
       if (this.color === '#ffffff') this.color = '#facc15';
       o.append(grp(colorRow()));
-    } else if (this.tool === 'text') {
-      o.append(grp(h('span', { class: 'opt-lbl' }, T('Madhësia', 'Size')), ...[9, 12, 16, 22].map(s => h('button', { class: `opt ${this.textSize === s ? 'on' : ''}`, onclick: () => { this.textSize = s; this.renderOpts(); } }, String(s)))));
-      o.append(grp(colorRow()));
-    } else if (this.tool === 'eraser') {
-      o.append(grp(h('span', { class: 'opt-lbl' }, T('Prek ose tërhiq mbi objektet për t\'i fshirë', 'Tap or drag over objects to delete them'))));
-    } else {
-      o.append(grp(h('span', { class: 'opt-lbl' }, T('Tërhiq lojtarët dhe pajisjet nga paneli djathtas, ose zgjidh një mjet majtas.', 'Drag players and equipment from the right panel, or pick a tool on the left.'))));
+      return;
     }
+    if (this.tool === 'text') {
+      o.append(grp(label(T('Madhësia', 'Size')), ...[9, 12, 16, 22].map(s => h('button', { class: `opt ${this.textSize === s ? 'on' : ''}`, onclick: () => { this.textSize = s; this.renderSub(); } }, String(s)))));
+      o.append(grp(colorRow()));
+      return;
+    }
+    if (this.tool === 'eraser') { o.append(grp(label(T('Prek ose tërhiq mbi objektet për t\'i fshirë', 'Tap or drag over objects to delete them')))); return; }
+
+    // select tool: quick actions for the selection
+    const sel = this.findObj(this.selectedId);
+    const upd = (fn: () => void) => this.commit(fn, true);
+    const delGrp = () => grp(iconBtn('copy', T('Dyfisho', 'Duplicate'), () => this.duplicateSelected()), iconBtn('trash', T('Fshi (Delete)', 'Delete'), () => this.deleteSelected(), { cls: 'danger' }));
+    if (sel && sel.kind === 'item') {
+      o.append(grp(label(itemName(sel))));
+      if (!isPersonItem(sel.type)) {
+        o.append(grp(
+          iconBtn('rotate', T('Rrotullo majtas 15°', 'Rotate left 15°'), () => upd(() => { sel.rot = (sel.rot - 15 + 360) % 360; }), { cls: 'flip' }),
+          h('span', { class: 'opt-lbl' }, `${Math.round(sel.rot)}°`),
+          iconBtn('rotate', T('Rrotullo djathtas 15°', 'Rotate right 15°'), () => upd(() => { sel.rot = (sel.rot + 15) % 360; })),
+          h('button', { class: 'opt', title: T('Rrotullo 90°', 'Rotate 90°'), onclick: () => upd(() => { sel.rot = (sel.rot + 90) % 360; }) }, '90°'),
+          h('button', { class: `opt ${sel.flipX ? 'on' : ''}`, title: T('Pasqyro horizontalisht', 'Flip horizontally'), onclick: () => upd(() => { sel.flipX = !sel.flipX; }) }, '⇋'),
+          h('button', { class: `opt ${sel.flipY ? 'on' : ''}`, title: T('Përmbys (lart–poshtë)', 'Flip vertically'), onclick: () => upd(() => { sel.flipY = !sel.flipY; }) }, '⇅'),
+        ));
+      }
+      o.append(grp(
+        iconBtn('minus', T('Zvogëlo', 'Smaller'), () => upd(() => { sel.scale = Math.max(0.3, +(sel.scale - 0.1).toFixed(2)); })),
+        h('span', { class: 'opt-lbl' }, `${Math.round(sel.scale * 100)}%`),
+        iconBtn('plus', T('Zmadho', 'Bigger'), () => upd(() => { sel.scale = Math.min(4, +(sel.scale + 0.1).toFixed(2)); })),
+      ));
+      if (itemDef(sel.type)?.colors) o.append(grp(swatches(sel.color, c => upd(() => { sel.color = c; this.itemColors[sel.type] = c; }), ITEM_COLORS)));
+      o.append(delGrp());
+      return;
+    }
+    if (sel && sel.kind === 'player') {
+      const kit = playerKit(this.project, sel);
+      o.append(grp(label(`${this.project.teams[sel.team].name} #${sel.num}`)));
+      o.append(grp(label(T('Fanella', 'Shirt')), swatches(kit.shirt, c => upd(() => { sel.color = c; }), KIT_COLORS)));
+      if (sel.color) o.append(grp(h('button', { class: 'opt', onclick: () => upd(() => { sel.color = undefined; }) }, T('Ngjyra e ekipit', 'Team colour'))));
+      o.append(grp(h('button', { class: `opt ${sel.gk ? 'on' : ''}`, onclick: () => upd(() => { sel.gk = !sel.gk || undefined; }) }, T('Portier', 'Goalkeeper'))));
+      o.append(delGrp());
+      return;
+    }
+    if (sel) {
+      o.append(grp(label(sel.kind === 'line' ? (LINE_STYLES.find(s => s.id === sel.style)?.name() || '') : sel.kind === 'shape' ? T('Zona', 'Zone') : T('Teksti', 'Text'))));
+      o.append(grp(swatches(sel.color, c => upd(() => { (sel as any).color = c; }))));
+      if (sel.kind === 'line') o.append(grp(...LINE_STYLES.map(s => h('button', { class: `opt ${sel.style === s.id ? 'on' : ''}`, title: s.name(), html: lineStyleIcon(s.id), onclick: () => upd(() => { sel.style = s.id; }) }))));
+      o.append(delGrp());
+      return;
+    }
+    o.classList.add('idle');
+    o.append(grp(label(this.compact
+      ? T('Hap "Ekipet" ose "Pajisjet" poshtë dhe prek fushën për të vendosur.', 'Open "Teams" or "Equipment" below and tap the pitch to place.')
+      : T('Tërhiq lojtarët dhe pajisjet nga paneli në fushë. Kliko një objekt për ta ndryshuar.', 'Drag players and equipment from the panel onto the pitch. Click an object to edit it.'))));
   }
 
   renderHint() {
     const el = this.els.hint;
     const pd = this.pending;
     if (pd) {
-      const what = pd.kind === 'player'
-        ? `${this.project.teams[pd.team].name} #${pd.num}`
-        : ITEM_TYPES.find(i => i.type === pd.type)!.name();
+      const what = pd.kind === 'player' ? `${this.project.teams[pd.team].name} #${pd.num}` : itemName(pd);
       el.innerHTML = '';
-      el.append(h('span', {}, T(`Prek fushën për të vendosur: ${what}`, `Tap the pitch to place: ${what}`)), h('button', { class: 'btn ghost sm', onclick: () => { this.pending = null; this.renderHint(); this.renderRail(); this.renderSide(); } }, T('Mbaro', 'Done')));
+      el.append(h('span', {}, T(`Prek fushën për të vendosur: ${what}`, `Tap the pitch to place: ${what}`)), h('button', { class: 'btn ghost sm', onclick: () => { this.pending = null; this.renderHint(); this.renderToolbar(); this.renderSide(); } }, T('Mbaro', 'Done')));
       el.classList.add('show');
     } else el.classList.remove('show');
     this.canvas.style.cursor = pd ? 'copy' : this.tool === 'select' ? 'default' : this.tool === 'eraser' ? 'not-allowed' : 'crosshair';
@@ -543,10 +698,10 @@ export class App {
 
   renderAnimBar() {
     const a = this.els.animbar;
+    if (!a) return;
     a.innerHTML = '';
     const b = this.board;
-    const boardBtn = h('button', { class: 'board-pill', title: T('Skemat', 'Boards'), onclick: () => openBoardsDialog(this), html: icon(b.type === 'animated' ? 'steps' : 'boards', 16) + `<span>${escapeHtml(b.name)}</span>` });
-    a.append(boardBtn);
+    a.append(h('button', { class: 'board-pill', title: T('Skemat', 'Boards'), onclick: () => openBoardsDialog(this), html: icon(b.type === 'animated' ? 'steps' : 'boards', 16) + `<span>${escapeHtml(b.name)}</span>` }));
     if (b.type !== 'animated') {
       a.append(h('button', { class: 'btn ghost sm', html: icon('play', 14) + T(' Kthe në animacion', ' Make animated'), onclick: () => this.commit(() => { b.type = 'animated'; }) }));
       return;
@@ -555,86 +710,147 @@ export class App {
     a.append(iconBtn('restart', T('Nga fillimi', 'From start'), () => { this.stop(); this.step = 0; this.renderAnimBar(); this.requestDraw(); }));
     a.append(iconBtn(this.playing ? 'pause' : 'play', this.playing ? T('Pauzë', 'Pause') : T('Luaj (Space)', 'Play (Space)'), () => (this.playing ? this.stop() : this.play()), { cls: 'play' }));
     const chips = h('div', { class: 'steps' });
-    for (let i = 0; i < n; i++) chips.append(h('button', { class: `step-chip ${i === this.step ? 'on' : ''}`, title: T(`Hapi ${i + 1}`, `Step ${i + 1}`), onclick: () => { this.stop(); this.step = i; this.selectedId = null; this.renderAnimBar(); this.renderSide(); this.requestDraw(); } }, String(i + 1)));
+    for (let i = 0; i < n; i++) chips.append(h('button', { class: `step-chip ${i === this.step ? 'on' : ''}`, title: T(`Hapi ${i + 1}`, `Step ${i + 1}`), onclick: () => { this.stop(); this.step = i; this.selectedId = null; this.renderAnimBar(); this.renderSub(); this.renderSide(); this.requestDraw(); } }, String(i + 1)));
     if (n < 5) chips.append(h('button', { class: 'step-chip add', title: T('Shto hap', 'Add step'), html: icon('plus', 14), onclick: () => this.addStep() }));
     a.append(chips);
     a.append(iconBtn('trash', T('Fshi hapin aktual', 'Delete current step'), () => this.deleteStep(), { disabled: n <= 1 }));
     a.append(iconBtn('magic', T('Gjenero hapin tjetër nga shigjetat', 'Generate next step from arrows'), () => this.generateFromArrows(), { label: T('Nga shigjetat', 'From arrows'), cls: 'gen' }));
-    const sp = h('select', { class: 'mini-select', title: T('Kohëzgjatja e hapit', 'Step duration'), onchange: (e: Event) => { this.settings.stepDuration = Number((e.target as HTMLSelectElement).value); this.saveSettings(); } },
-      ...[1, 1.5, 2, 3, 4].map(s => h('option', { value: s, selected: this.settings.stepDuration === s ? 'selected' : undefined }, `${s}s`)));
-    a.append(sp);
+    a.append(h('select', { class: 'mini-select', title: T('Kohëzgjatja e hapit', 'Step duration'), onchange: (e: Event) => { this.settings.stepDuration = Number((e.target as HTMLSelectElement).value); this.saveSettings(); } },
+      ...[1, 1.5, 2, 3, 4].map(s => h('option', { value: s, selected: this.settings.stepDuration === s ? 'selected' : undefined }, `${s}s`))));
   }
 
-  // ---------------- side panel ----------------
-  renderSide() {
-    const s = this.els.side;
-    s.innerHTML = '';
-    const tabs: { id: App['tab']; ic: string; name: string }[] = [
+  // ---------------- panels ----------------
+  tabDefs(): { id: PanelTab; ic: string; name: string }[] {
+    return [
       { id: 'team', ic: 'team', name: T('Ekipet', 'Teams') },
       { id: 'items', ic: 'items', name: T('Pajisjet', 'Equipment') },
       { id: 'props', ic: 'props', name: T('Vetitë', 'Properties') },
       { id: 'notes', ic: 'notes', name: T('Shënime', 'Notes') },
     ];
-    s.append(h('div', { class: 'side-tabs' }, ...tabs.map(t => h('button', { class: this.tab === t.id ? 'on' : '', onclick: () => { this.tab = t.id; this.renderSide(); }, html: icon(t.ic, 18) + `<span>${t.name}</span>` }))));
+  }
+
+  renderBottomNav() {
+    const n = this.els.bottomnav;
+    n.innerHTML = '';
+    if (!this.compact) return;
+    this.tabDefs().forEach(t => n.append(h('button', {
+      class: this.sheetOpen && this.tab === t.id ? 'on' : '',
+      onclick: () => {
+        if (this.sheetOpen && this.tab === t.id) this.sheetOpen = false;
+        else { this.tab = t.id; this.sheetOpen = true; }
+        this.renderSide(); this.renderBottomNav();
+        this.els.main.classList.toggle('sheet-open', this.sheetOpen);
+      },
+      html: icon(t.ic, 20) + `<span>${t.name}</span>`,
+    })));
+  }
+
+  closeSheet() {
+    if (!this.compact || !this.sheetOpen) return;
+    this.sheetOpen = false;
+    this.els.main.classList.remove('sheet-open');
+    this.renderBottomNav();
+  }
+
+  renderSide() {
+    if (!this.els.side) return;
+    const defs = this.tabDefs();
+    if (this.split) {
+      this.fillPanel(this.els.sideL, defs.filter(d => d.id === 'team' || d.id === 'items'), 'tabL');
+      this.fillPanel(this.els.side, defs.filter(d => d.id === 'props' || d.id === 'notes'), 'tab');
+    } else {
+      this.els.sideL.innerHTML = '';
+      this.fillPanel(this.els.side, defs, 'tab');
+    }
+  }
+
+  fillPanel(el: HTMLElement, tabs: { id: PanelTab; ic: string; name: string }[], key: 'tab' | 'tabL') {
+    const scroll = el.querySelector('.side-body')?.scrollTop || 0;
+    el.innerHTML = '';
+    if (!tabs.some(t => t.id === this[key])) this[key] = tabs[0].id;
+    const active = this[key];
+    if (this.compact) {
+      el.append(h('div', { class: 'sheet-head' }, h('b', {}, tabs.find(t => t.id === active)!.name), iconBtn('close', T('Mbyll', 'Close'), () => this.closeSheet())));
+    } else {
+      el.append(h('div', { class: 'side-tabs', style: { gridTemplateColumns: `repeat(${tabs.length}, 1fr)` } }, ...tabs.map(t => h('button', { class: active === t.id ? 'on' : '', onclick: () => { this[key] = t.id; this.renderSide(); }, html: icon(t.ic, 18) + `<span>${t.name}</span>` }))));
+    }
     const body = h('div', { class: 'side-body' });
-    s.append(body);
-    if (this.tab === 'team') this.renderTeamTab(body);
-    else if (this.tab === 'items') this.renderItemsTab(body);
-    else if (this.tab === 'props') this.renderPropsTab(body);
+    el.append(body);
+    if (active === 'team') this.renderTeamTab(body);
+    else if (active === 'items') this.renderItemsTab(body);
+    else if (active === 'props') this.renderPropsTab(body);
     else this.renderNotesTab(body);
+    body.scrollTop = scroll;
   }
 
   renderTeamTab(body: HTMLElement) {
     const b = this.board;
-    const teamSel = h('div', { class: 'team-switch' }, ...(['home', 'away'] as TeamId[]).map(id => {
+    body.append(h('div', { class: 'team-switch' }, ...(['home', 'away'] as TeamId[]).map(id => {
       const t = this.project.teams[id];
       return h('button', { class: this.teamTab === id ? 'on' : '', onclick: () => { this.teamTab = id; this.renderSide(); } },
         t.crest ? h('img', { src: t.crest, alt: '' }) : h('i', { class: 'dot', style: { background: t.primary, borderColor: t.secondary } }),
         h('span', {}, t.name));
-    }));
-    body.append(teamSel);
+    })));
     const team = this.project.teams[this.teamTab];
     const forms = Object.keys(FORMATIONS[b.field.size] || {});
-    const fsel = h('select', { class: 'input' }, ...forms.map(f => h('option', { value: f }, f))) as HTMLSelectElement;
-    body.append(h('div', { class: 'row' },
-      fsel,
-      h('button', { class: 'btn primary sm', html: icon('formation', 16) + T(' Vendos', ' Apply'), onclick: () => this.commit(() => applyFormation(this.project, b, this.teamTab, fsel.value)) }),
+    if (forms.length) {
+      const fsel = h('select', { class: 'input' }, ...forms.map(f => h('option', { value: f }, f))) as HTMLSelectElement;
+      body.append(h('div', { class: 'row' }, fsel,
+        h('button', { class: 'btn primary sm', html: icon('formation', 16) + T(' Vendos', ' Apply'), onclick: () => this.commit(() => applyFormation(this.project, b, this.teamTab, fsel.value)) })));
+    }
+    const kitRow = (lbl: string, key: 'primary' | 'shorts' | 'socks') => h('div', { class: 'kit-row' }, h('span', {}, lbl),
+      swatches(team[key], c => this.commit(() => { if (key === 'primary' && team.socks === team.primary) team.socks = c; team[key] = c; }), KIT_COLORS));
+    body.append(h('details', { class: 'kit' },
+      h('summary', { html: icon('team', 16) + T(' Uniforma e ekipit (2D + 3D)', ' Team kit (2D + 3D)') }),
+      kitRow(T('Fanella', 'Shirt'), 'primary'), kitRow(T('Pantallonat', 'Shorts'), 'shorts'), kitRow(T('Çorapet', 'Socks'), 'socks'),
     ));
     body.append(h('div', { class: 'row' },
       h('button', { class: 'btn ghost sm grow', html: icon('settings', 15) + T(' Ekipi', ' Team'), onclick: () => openTeamDialog(this, this.teamTab) }),
       h('button', { class: 'btn ghost sm grow', html: icon('trash', 15) + T(' Hiq lojtarët', ' Remove players'), onclick: () => this.commit(() => { b.objects.filter(o => o.kind === 'player' && o.team === this.teamTab).forEach(o => this.removeObj(o.id)); }) }),
     ));
-    body.append(h('p', { class: 'muted small' }, T('Tërhiq lojtarin në fushë ose prek për ta vendosur.', 'Drag a player onto the pitch, or tap to place.')));
+    body.append(h('p', { class: 'muted small' }, this.compact ? T('Prek lojtarin, pastaj prek fushën.', 'Tap a player, then tap the pitch.') : T('Tërhiq lojtarin në fushë ose kliko për ta vendosur.', 'Drag a player onto the pitch, or click to place.')));
     const grid = h('div', { class: 'chips' });
     const onBoard = new Map<number, string>();
     b.objects.forEach(o => { if (o.kind === 'player' && o.team === this.teamTab) onBoard.set(o.num, o.id); });
-    team.roster.forEach(r => {
+    team.roster.slice().sort((x, y) => x.num - y.num).forEach(r => {
       const c = h('canvas');
-      drawPlayerIcon(c, this.project, this.settings, { id: '', kind: 'player', team: this.teamTab, num: r.num, gk: r.num === 1, x: 0, y: 0 }, 34);
+      drawPlayerIcon(c, this.project, this.settings, { id: '', kind: 'player', team: this.teamTab, num: r.num, gk: r.num === 1 || r.pos === 'GK', x: 0, y: 0 }, 34);
       const isPending = this.pending?.kind === 'player' && this.pending.team === this.teamTab && this.pending.num === r.num;
       const chip = h('button', { class: `chip ${onBoard.has(r.num) ? 'on' : ''} ${isPending ? 'pending' : ''}`, title: r.name || `#${r.num}` }, c, h('span', {}, r.name || `${T('Lojtari', 'Player')} ${r.num}`));
       this.makeDraggable(chip, () => {
         const id = onBoard.get(r.num);
-        if (id) { this.setTool('select'); this.select(id); return null; }
+        if (id) { this.setTool('select'); this.select(id); this.closeSheet(); return null; }
         return { kind: 'player', team: this.teamTab, num: r.num };
       });
       grid.append(chip);
     });
+    grid.append(h('button', { class: 'chip add', title: T('Shto lojtar', 'Add player'), html: icon('plus', 22) + `<span>${T('Shto', 'Add')}</span>`, onclick: () => {
+      const used = new Set(team.roster.map(r => r.num)); let n = 1; while (used.has(n)) n++;
+      this.commit(() => { team.roster.push({ num: n, name: '' }); });
+    } }));
     body.append(grid);
   }
 
   renderItemsTab(body: HTMLElement) {
-    body.append(h('p', { class: 'muted small' }, T('Tërhiq në fushë ose prek dhe pastaj prek fushën (mund të vendosësh disa njëherësh).', 'Drag onto the pitch, or tap then tap the pitch (you can place several).')));
-    const grid = h('div', { class: 'items-grid' });
-    ITEM_TYPES.forEach(it => {
-      const c = h('canvas');
-      drawItemIcon(c, makeItem(it.type, 0, 0), 40);
-      const on = this.pending?.kind === 'item' && this.pending.type === it.type;
-      const btn = h('button', { class: `item-btn ${on ? 'on' : ''}` }, c, h('span', {}, it.name()));
-      this.makeDraggable(btn, () => ({ kind: 'item', type: it.type }));
-      grid.append(btn);
+    body.append(h('div', { class: 'cat-chips' }, ...ITEM_CATS.map(c => h('button', { class: this.itemCat === c.id ? 'on' : '', onclick: () => { this.itemCat = c.id; this.renderSide(); } }, c.name()))));
+    body.append(h('p', { class: 'muted small' }, T('Zgjidh ngjyrën, pastaj tërhiq ose prek llojin – mund të vendosësh sa të duash.', 'Pick a colour, then drag or tap a type – place as many as you like.')));
+    ITEM_DEFS.filter(d => d.cat === this.itemCat).forEach(d => {
+      const color = this.itemColors[d.type];
+      const sec = h('div', { class: 'item-sec' }, h('div', { class: 'item-sec-head' }, h('b', {}, d.name())));
+      if (d.colors) sec.append(swatches(color || d.variants[0].color, c => { this.itemColors[d.type] = c; this.renderSide(); }, ITEM_COLORS));
+      const grid = h('div', { class: 'items-grid' });
+      d.variants.forEach(vr => {
+        const col = d.colors ? (color || vr.color) : vr.color;
+        const c = h('canvas');
+        drawItemIcon(c, makeItem(d.type, 0, 0, vr.id, col), 44);
+        const on = this.pending?.kind === 'item' && this.pending.type === d.type && this.pending.variant === vr.id;
+        const btn = h('button', { class: `item-btn ${on ? 'on' : ''}` }, c, h('span', {}, vr.name()));
+        this.makeDraggable(btn, () => ({ kind: 'item', type: d.type, variant: vr.id, color: col }));
+        grid.append(btn);
+      });
+      sec.append(grid);
+      body.append(sec);
     });
-    body.append(grid);
   }
 
   renderPropsTab(body: HTMLElement) {
@@ -659,7 +875,7 @@ export class App {
       h('button', { class: 'btn ghost sm grow', html: icon('copy', 15) + T(' Dyfisho', ' Duplicate'), onclick: () => this.duplicateSelected() }),
       h('button', { class: 'btn danger sm grow', html: icon('trash', 15) + T(' Fshi', ' Delete'), onclick: () => this.deleteSelected() }),
     );
-    const upd = (fn: () => void) => this.commit(fn, false);
+    const upd = (fn: () => void) => this.commit(fn, true);
     if (o.kind === 'player') {
       body.append(h('h3', {}, T('Lojtari', 'Player')));
       body.append(field(T('Ekipi', 'Team'), seg([{ id: 'home', label: this.project.teams.home.name }, { id: 'away', label: this.project.teams.away.name }], o.team, v => upd(() => { o.team = v; }))));
@@ -668,22 +884,32 @@ export class App {
       const nm = h('input', { class: 'input', value: o.name || '', placeholder: this.project.teams[o.team].roster.find(r => r.num === o.num)?.name || T('Emri (opsional)', 'Name (optional)') }) as HTMLInputElement;
       nm.onchange = () => upd(() => { o.name = nm.value.trim() || undefined; });
       body.append(h('div', { class: 'row' }, field(T('Numri', 'Number'), num), field(T('Emri', 'Name'), nm)));
+      const kit = playerKit(this.project, o);
+      body.append(field(T('Ngjyra e fanellës (vetëm ky lojtar)', 'Shirt colour (this player only)'), swatches(kit.shirt, c => upd(() => { o.color = c; }), KIT_COLORS)));
+      const r = this.project.teams[o.team].roster.find(x => x.num === o.num);
+      if (r) {
+        if (o.color) body.append(h('button', { class: 'btn ghost sm', onclick: () => upd(() => { r.shirt = o.color; o.color = undefined; }) }, T('Ruaje si uniformë e lojtarit (çdo skemë + 3D)', 'Save as the player\'s kit (all boards + 3D)')));
+        if (r.shirt || o.color) body.append(h('button', { class: 'btn ghost sm', onclick: () => upd(() => { r.shirt = undefined; o.color = undefined; }) }, T('Kthe ngjyrat e ekipit', 'Back to team colours')));
+      }
       const gk = h('input', { type: 'checkbox', checked: !!o.gk }) as HTMLInputElement;
       gk.onchange = () => upd(() => { o.gk = gk.checked || undefined; });
       body.append(h('label', { class: 'check' }, gk, T('Portier', 'Goalkeeper')));
     } else if (o.kind === 'item') {
-      body.append(h('h3', {}, ITEM_TYPES.find(i => i.type === o.type)?.name() || T('Pajisje', 'Equipment')));
-      body.append(field(T('Ngjyra', 'Colour'), swatches(o.color, c => upd(() => { o.color = c; }))));
-      body.append(field(T('Rrotullimi', 'Rotation'), h('div', { class: 'row' },
-        iconBtn('rotate', '-15°', () => upd(() => { o.rot = (o.rot - 15) % 360; }), { cls: 'flip' }),
-        h('span', { class: 'muted' }, `${Math.round(o.rot)}°`),
-        iconBtn('rotate', '+15°', () => upd(() => { o.rot = (o.rot + 15) % 360; })),
-        h('button', { class: 'btn ghost sm', onclick: () => upd(() => { o.rot = (o.rot + 90) % 360; }) }, '+90°'),
-      )));
-      const sc = h('input', { type: 'range', min: 0.5, max: 2.5, step: 0.1, value: o.scale }) as HTMLInputElement;
+      body.append(h('h3', {}, itemName(o)));
+      const d = itemDef(o.type);
+      if (d.variants.length > 1) body.append(field(T('Lloji', 'Type'), seg(d.variants.map(x => ({ id: x.id, label: x.name() })), o.variant, v => upd(() => { o.variant = v; }), 'wrap')));
+      if (d.colors) body.append(field(T('Ngjyra', 'Colour'), swatches(o.color, c => upd(() => { o.color = c; }), ITEM_COLORS)));
+      const rot = h('input', { type: 'range', min: 0, max: 359, step: 1, value: o.rot }) as HTMLInputElement;
+      rot.oninput = () => { o.rot = Number(rot.value); this.requestDraw(); };
+      rot.onchange = () => this.changed(true);
+      body.append(field(T('Rrotullimi', 'Rotation') + ` (${Math.round(o.rot)}°)`, rot));
+      const sc = h('input', { type: 'range', min: 0.3, max: 4, step: 0.05, value: o.scale }) as HTMLInputElement;
       sc.oninput = () => { o.scale = Number(sc.value); this.requestDraw(); };
-      sc.onchange = () => this.changed(false);
-      body.append(field(T('Madhësia', 'Size'), sc));
+      sc.onchange = () => this.changed(true);
+      body.append(field(T('Madhësia', 'Size') + ` (${Math.round(o.scale * 100)}%)`, sc));
+      const fx = h('input', { type: 'checkbox', checked: !!o.flipX }) as HTMLInputElement; fx.onchange = () => upd(() => { o.flipX = fx.checked; });
+      const fy = h('input', { type: 'checkbox', checked: !!o.flipY }) as HTMLInputElement; fy.onchange = () => upd(() => { o.flipY = fy.checked; });
+      body.append(h('div', { class: 'row' }, h('label', { class: 'check' }, fx, T('Pasqyro ⇋', 'Flip ⇋')), h('label', { class: 'check' }, fy, T('Përmbys ⇅', 'Flip ⇅'))));
     } else if (o.kind === 'line') {
       body.append(h('h3', {}, LINE_STYLES.find(s => s.id === o.style)?.name() || T('Vija', 'Line')));
       body.append(field(T('Stili', 'Style'), h('div', { class: 'opt-grp wrap' }, ...LINE_STYLES.map(s => h('button', { class: `opt ${o.style === s.id ? 'on' : ''}`, title: s.name(), html: lineStyleIcon(s.id), onclick: () => upd(() => { o.style = s.id; }) })))));
@@ -743,7 +969,7 @@ export class App {
       const sx = e.clientX, sy = e.clientY;
       let ghost: HTMLElement | null = null;
       const move = (ev: PointerEvent) => {
-        if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8) {
+        if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 10) {
           const pd = getPending();
           if (!pd) { cleanup(); return; }
           this.pending = pd;
@@ -753,6 +979,7 @@ export class App {
           if (srcC && dstC) { dstC.width = srcC.width; dstC.height = srcC.height; dstC.getContext('2d')!.drawImage(srcC, 0, 0); }
           ghost.classList.add('drag-ghost');
           document.body.append(ghost);
+          this.closeSheet();
         }
         if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
       };
@@ -761,21 +988,20 @@ export class App {
         if (ghost) {
           ghost.remove();
           const r = this.canvas.getBoundingClientRect();
-          if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && this.view) {
-            const w = toWorld(this.view, { x: ev.clientX - r.left, y: ev.clientY - r.top });
+          if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && this.vw) {
+            const w = toWorld(this.vw, { x: ev.clientX - r.left, y: ev.clientY - r.top });
             this.placeAt(w);
-            this.pending = null;
-            this.renderHint(); this.renderSide();
-            if (window.innerWidth <= 900) { /* keep panel */ }
-          } else { this.pending = null; }
+          }
+          this.pending = null;
+          this.renderHint(); this.renderSide();
         } else {
           const pd = getPending();
           if (pd) {
             const same = JSON.stringify(pd) === JSON.stringify(this.pending);
             this.pending = same ? null : pd;
             this.tool = 'select'; this.selectedId = null;
-            this.renderHint(); this.renderRail(); this.renderSide(); this.requestDraw();
-            if (this.pending && window.innerWidth <= 1100) { this.panelOpen = false; this.els.main.classList.add('panel-closed'); }
+            this.renderHint(); this.renderToolbar(); this.renderSide(); this.renderSub(); this.requestDraw();
+            if (this.pending) this.closeSheet();
           }
         }
       };
@@ -787,18 +1013,25 @@ export class App {
   }
 
   // ---------------- canvas interaction ----------------
-  hitTest(sp: Pt): { type: 'handle'; id: string; idx: number } | { type: 'obj'; id: string } | null {
-    const v = this.view; if (!v) return null;
+  hitTest(sp: Pt): Hit {
+    const v = this.vw; if (!v) return null;
     const b = this.board;
     const R = tokenR(v, this.settings);
     const sel = this.findObj(this.selectedId);
+    if (sel && (sel.kind === 'item' || sel.kind === 'player')) {
+      const hd = objHandles(sel, toScreen(v, posAt(b, sel, this.step)), R, v);
+      const near = (p: Pt, r = 14) => dist(p, sp) <= r;
+      if (near(hd.del)) return { type: 'h-del', id: sel.id };
+      if (sel.kind === 'item' && near(hd.rotate)) return { type: 'h-rot', id: sel.id };
+      if (sel.kind === 'item' && near(hd.resize)) return { type: 'h-size', id: sel.id };
+    }
     if (sel && sel.kind === 'line') {
       const idxs = sel.path === 'free' ? [0, sel.pts.length - 1] : sel.pts.map((_, i) => i);
-      for (const i of idxs) if (dist(toScreen(v, sel.pts[i]), sp) < 13) return { type: 'handle', id: sel.id, idx: i };
+      for (const i of idxs) if (dist(toScreen(v, sel.pts[i]), sp) < 14) return { type: 'handle', id: sel.id, idx: i };
     }
     if (sel && sel.kind === 'shape') {
       const corners = [{ x: sel.x1, y: sel.y1 }, { x: sel.x2, y: sel.y2 }, { x: sel.x1, y: sel.y2 }, { x: sel.x2, y: sel.y1 }];
-      for (let i = 0; i < 4; i++) if (dist(toScreen(v, corners[i]), sp) < 13) return { type: 'handle', id: sel.id, idx: i };
+      for (let i = 0; i < 4; i++) if (dist(toScreen(v, corners[i]), sp) < 14) return { type: 'handle', id: sel.id, idx: i };
     }
     const visible = (d: DrawObj) => b.type !== 'animated' || d.step < 0 || d.step === this.step;
     for (const d of [...b.drawings].reverse()) {
@@ -808,12 +1041,12 @@ export class App {
     for (const o of order) {
       const p = toScreen(v, posAt(b, o, this.step));
       const r = o.kind === 'player' ? R : itemExtent(o, R, v);
-      if (dist(p, sp) <= r + 4) return { type: 'obj', id: o.id };
+      if (dist(p, sp) <= Math.max(r, 10) + 4) return { type: 'obj', id: o.id };
     }
     for (const d of [...b.drawings].reverse()) {
       if (d.kind !== 'line' || !visible(d)) continue;
       const poly = samplePath(d).map(p => toScreen(v, p));
-      if (distToPoly(sp, poly) < Math.max(9, lineWidthPx(d, R) + 5)) return { type: 'obj', id: d.id };
+      if (distToPoly(sp, poly) < Math.max(10, lineWidthPx(d, R) + 6)) return { type: 'obj', id: d.id };
     }
     for (const d of [...b.drawings].reverse()) {
       if (d.kind !== 'shape' || !visible(d)) continue;
@@ -830,10 +1063,18 @@ export class App {
     c.style.touchAction = 'none';
     const sp = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
     c.addEventListener('pointerdown', e => {
-      if (!this.view || e.button === 2) return;
+      if (!this.vw || e.button === 2) return;
+      // stylus support: palm rejection + optional "pen only" mode
+      if (e.pointerType === 'pen') this.penDownAt = performance.now();
+      if (e.pointerType === 'touch') {
+        if (performance.now() - this.penDownAt < 1500) return;
+        if (this.settings.penOnly && this.tool !== 'select' && !this.pending) return;
+      }
+      if (this.activePointer !== null && this.activePointer !== e.pointerId) return;
+      this.activePointer = e.pointerId;
       if (this.playing) this.stop();
       c.setPointerCapture(e.pointerId);
-      const s = sp(e), w = toWorld(this.view, s);
+      const s = sp(e), w = toWorld(this.vw, s);
       if (this.pending) { this.placeAt(w); return; }
       this.preDrag = JSON.stringify(this.project);
       const b = this.board;
@@ -841,6 +1082,14 @@ export class App {
         case 'select': {
           const hit = this.hitTest(s);
           if (!hit) { this.select(null); this.drag = null; return; }
+          if (hit.type === 'h-del') { this.selectedId = hit.id; this.deleteSelected(); this.drag = null; return; }
+          if (hit.type === 'h-rot') { this.drag = { kind: 'rotate', id: hit.id, moved: false }; return; }
+          if (hit.type === 'h-size') {
+            const o = this.findObj(hit.id) as ItemObj;
+            const cp = toScreen(this.vw, posAt(b, o, this.step));
+            this.drag = { kind: 'resize', id: hit.id, d0: Math.max(8, dist(cp, s)), s0: o.scale, moved: false };
+            return;
+          }
           if (hit.type === 'handle') { this.drag = { kind: 'handle', id: hit.id, idx: hit.idx, moved: false }; return; }
           if (this.selectedId !== hit.id) this.select(hit.id);
           const o = this.findObj(hit.id)!;
@@ -861,6 +1110,7 @@ export class App {
         case 'shape': this.drag = { kind: 'shape', a: w, b: w }; break;
         case 'text': {
           this.drag = null;
+          this.activePointer = null;
           promptDialog(T('Shkruaj tekstin', 'Enter text'), '', true, T('p.sh. Presing i lartë', 'e.g. High press')).then(txt => {
             if (!txt || !txt.trim()) return;
             const t: TextObj = { id: uid(), kind: 'text', x: w.x, y: w.y, text: txt.trim(), color: this.color, size: this.textSize, bg: true, step: -1 };
@@ -871,21 +1121,36 @@ export class App {
         case 'eraser': {
           this.drag = { kind: 'erase' };
           const hit = this.hitTest(s);
-          if (hit?.type === 'obj') { this.history.pushStr(this.preDrag); this.removeObj(hit.id); this.changed(); }
+          if (hit?.type === 'obj') { this.history.pushStr(this.preDrag); this.preDrag = ''; this.removeObj(hit.id); this.changed(); }
           break;
         }
       }
     });
 
     c.addEventListener('pointermove', e => {
-      if (!this.view || !this.drag) return;
-      const s = sp(e), w = toWorld(this.view, s);
+      if (!this.vw || !this.drag || (this.activePointer !== null && e.pointerId !== this.activePointer)) return;
+      const s = sp(e), w = toWorld(this.vw, s);
       const b = this.board;
       const d = this.drag;
       if (d.kind === 'move') {
         const o = b.objects.find(x => x.id === d.id); if (!o) return;
         d.moved = true;
         setPos(b, o, this.step, w.x - d.off.x, w.y - d.off.y);
+        this.requestDraw();
+      } else if (d.kind === 'rotate') {
+        const o = this.findObj(d.id) as ItemObj; if (!o) return;
+        const cp = toScreen(this.vw, posAt(b, o, this.step));
+        let deg = (Math.atan2(s.y - cp.y, s.x - cp.x) * 180) / Math.PI + 90 + (this.vw.vertical ? 90 : 0);
+        deg = ((deg % 360) + 360) % 360;
+        const snap = Math.round(deg / 45) * 45;
+        if (e.shiftKey) deg = Math.round(deg / 15) * 15; else if (Math.abs(deg - snap) < 4) deg = snap % 360;
+        o.rot = Math.round(deg) % 360; d.moved = true;
+        this.requestDraw();
+      } else if (d.kind === 'resize') {
+        const o = this.findObj(d.id) as ItemObj; if (!o) return;
+        const cp = toScreen(this.vw, posAt(b, o, this.step));
+        o.scale = Math.max(0.3, Math.min(4, +(d.s0 * dist(cp, s) / d.d0).toFixed(2)));
+        d.moved = true;
         this.requestDraw();
       } else if (d.kind === 'draw-move') {
         const o = this.findObj(d.id) as DrawObj; if (!o) return;
@@ -920,19 +1185,22 @@ export class App {
       }
     });
 
-    const end = () => {
+    const end = (e: PointerEvent) => {
+      if (this.activePointer !== null && e.pointerId !== this.activePointer) return;
+      this.activePointer = null;
       const d = this.drag; this.drag = null;
       if (!d) return;
       const b = this.board;
-      if ((d.kind === 'move' || d.kind === 'draw-move' || d.kind === 'handle') && d.moved) {
+      if ((d.kind === 'move' || d.kind === 'draw-move' || d.kind === 'handle' || d.kind === 'rotate' || d.kind === 'resize') && d.moved) {
         this.history.pushStr(this.preDrag);
         this.changed(false);
+        this.renderSub();
         if (this.tab === 'props') this.renderSide();
       } else if (d.kind === 'line') {
         this.preview = null;
         const l = this.buildLine(d.pts);
-        const len = l ? samplePath(l).reduce((s, p, i, a) => (i ? s + dist(a[i - 1], p) : 0), 0) : 0;
-        if (l && len > 1) this.commit(() => { b.drawings.push(l); });
+        const len = samplePath(l).reduce((s, p, i, a) => (i ? s + dist(a[i - 1], p) : 0), 0);
+        if (len > 1) this.commit(() => { b.drawings.push(l); });
         else this.requestDraw();
       } else if (d.kind === 'shape') {
         this.preview = null;
@@ -946,7 +1214,7 @@ export class App {
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('dblclick', e => {
-      if (!this.view) return;
+      if (!this.vw) return;
       const hit = this.hitTest({ x: e.offsetX, y: e.offsetY });
       const o = hit?.type === 'obj' ? this.findObj(hit.id) : null;
       if (o?.kind === 'text') {
@@ -957,10 +1225,23 @@ export class App {
     });
     c.addEventListener('contextmenu', e => {
       e.preventDefault();
-      if (!this.view) return;
+      if (!this.vw) return;
       const hit = this.hitTest({ x: e.offsetX, y: e.offsetY });
-      if (hit?.type === 'obj') { this.setTool('select'); this.select(hit.id); this.tab = 'props'; this.panelOpen = true; this.els.main.classList.remove('panel-closed'); this.renderSide(); }
+      if (hit?.type === 'obj') {
+        this.setTool('select'); this.select(hit.id); this.tab = 'props';
+        if (this.compact) this.sheetOpen = true; else this.panelOpen = true;
+        this.refreshAll();
+      }
     });
+    // mouse wheel over a selected item: resize (Shift = rotate)
+    c.addEventListener('wheel', e => {
+      const o = this.findObj(this.selectedId);
+      if (!o || o.kind !== 'item') return;
+      e.preventDefault();
+      if (e.shiftKey) o.rot = (o.rot + (e.deltaY > 0 ? 15 : -15) + 360) % 360;
+      else o.scale = Math.max(0.3, Math.min(4, +(o.scale * (e.deltaY > 0 ? 0.92 : 1.08)).toFixed(2)));
+      this.changed(false); this.renderSub();
+    }, { passive: false });
   }
 
   buildLine(pts: Pt[]): LineObj {
@@ -983,18 +1264,23 @@ export class App {
   bindKeys() {
     window.addEventListener('keydown', e => {
       const tgt = e.target as HTMLElement;
-      if (document.querySelector('.modal-back')) return;
+      if (document.querySelector('.modal-back') || document.querySelector('.v3d')) return;
       if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable)) return;
       const ctrl = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
-      if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
-      else if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); }
-      else if (ctrl && k === 's') { e.preventDefault(); this.saveProject(e.shiftKey); }
-      else if (ctrl && k === 'o') { e.preventDefault(); this.openProject(); }
-      else if (ctrl && k === 'd') { e.preventDefault(); this.duplicateSelected(); }
+      if (ctrl && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); return; }
+      if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); return; }
+      if (ctrl && k === 's') { e.preventDefault(); this.saveProject(e.shiftKey); return; }
+      if (ctrl && k === 'o') { e.preventDefault(); this.openProject(); return; }
+      if (this.view !== 'board') return;
+      const selItem = () => { const o = this.findObj(this.selectedId); return o?.kind === 'item' ? o : null; };
+      if (ctrl && k === 'd') { e.preventDefault(); this.duplicateSelected(); }
       else if (k === 'delete' || k === 'backspace') { if (this.selectedId) { e.preventDefault(); this.deleteSelected(); } }
-      else if (k === 'escape') { this.pending = null; this.select(null); this.renderHint(); this.renderRail(); }
+      else if (k === 'escape') { this.pending = null; this.select(null); this.renderHint(); this.renderToolbar(); }
       else if (k === ' ') { e.preventDefault(); this.playing ? this.stop() : this.play(); }
+      else if (!ctrl && k === 'r' && selItem()) { const o = selItem()!; this.commit(() => { o.rot = (o.rot + (e.shiftKey ? -15 : 15) + 360) % 360; }); }
+      else if (!ctrl && (k === '+' || k === '=') && selItem()) { const o = selItem()!; this.commit(() => { o.scale = Math.min(4, +(o.scale + 0.1).toFixed(2)); }); }
+      else if (!ctrl && k === '-' && selItem()) { const o = selItem()!; this.commit(() => { o.scale = Math.max(0.3, +(o.scale - 0.1).toFixed(2)); }); }
       else if (!ctrl && k === 'v') this.setTool('select');
       else if (!ctrl && k === 'l') this.setTool('line');
       else if (!ctrl && k === 'z') this.setTool('shape');
@@ -1005,7 +1291,7 @@ export class App {
     });
   }
 
-  // helpers used by dialogs
+  // helpers used by dialogs and pages
   addBoard(type: Board['type']) {
     const n = this.project.boards.filter(b => b.type === type).length + 1;
     const b = newBoard(type, type === 'animated' ? `${T('Animacion', 'Animation')} ${n}` : `${T('Skema', 'Board')} ${n}`, this.board?.field || defaultField());
@@ -1026,9 +1312,13 @@ export class App {
     this.refreshAll();
   }
   mirror(id: string) { const b = this.project.boards.find(x => x.id === id); if (b) this.commit(() => mirrorBoard(b)); }
+  addBoardCopy(b: Board, makeCurrent = true) {
+    const c = cloneBoard(b);
+    this.commit(() => { this.project.boards.push(c); if (makeCurrent) { this.project.current = c.id; this.step = 0; } });
+    return c;
+  }
 }
 
-function rank(o: MovableObj) { return o.kind === 'item' && o.type === 'ball' ? 3 : o.kind === 'player' ? 2 : 1; }
-function escapeHtml(s: string) { return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!)); }
+function rank(o: MovableObj) { return o.kind === 'item' && o.type === 'ball' ? 3 : o.kind === 'player' || (o.kind === 'item' && isPersonItem(o.type)) ? 2 : 1; }
 
 export { ACCENT };

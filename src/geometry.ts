@@ -9,7 +9,9 @@ export function fieldDims(size: FieldCfg['size']): Dims {
   switch (size) {
     case '9': return { L: 72, W: 50, goal: 6, boxD: 13, boxW: 30, smallD: 4, smallW: 12, spot: 9, circle: 7 };
     case '7': return { L: 55, W: 36, goal: 5, boxD: 9, boxW: 22, smallD: 3, smallW: 10, spot: 7, circle: 5.5 };
-    case '5': return { L: 40, W: 20, goal: 3, boxD: 6, boxW: 12, smallD: 0, smallW: 0, spot: 6, circle: 3 };
+    case '5': return { L: 40, W: 25, goal: 3, boxD: 6, boxW: 12, smallD: 0, smallW: 0, spot: 6, circle: 3 };
+    case '4': return { L: 30, W: 20, goal: 2.5, boxD: 0, boxW: 0, smallD: 0, smallW: 0, spot: 0, circle: 2.5 };
+    case '3': return { L: 22, W: 16, goal: 2, boxD: 0, boxW: 0, smallD: 0, smallW: 0, spot: 0, circle: 2 };
     default: return { L: 105, W: 68, goal: 7.32, boxD: 16.5, boxW: 40.32, smallD: 5.5, smallW: 18.32, spot: 11, circle: 9.15 };
   }
 }
@@ -40,7 +42,8 @@ export interface View {
   cw: number; ch: number;
 }
 
-export function makeView(f: FieldCfg, cw: number, ch: number, pad = 8): View {
+export function makeView(f: FieldCfg, cw: number, ch: number, pad = 8, verticalOverride?: boolean): View {
+  if (verticalOverride !== undefined) f = { ...f, vertical: verticalOverride };
   const r = viewRect(f);
   const dispW = f.vertical ? r.h : r.w;
   const dispH = f.vertical ? r.w : r.h;

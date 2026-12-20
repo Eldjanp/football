@@ -1,4 +1,5 @@
 import type { Board, DrawObj, ItemObj, LineObj, MovableObj, PlayerObj, Project, Pt, Settings, ShapeObj, TextObj } from './types';
+import { drawItemShape, itemBox, isPersonItem, personLetter } from './items';
 import { fieldDims, makeView, samplePath, toScreen, type View, polyLength, dist } from './geometry';
 import { posAt, posBetween } from './store';
 
@@ -12,6 +13,8 @@ export interface RenderOpts {
   selectedId?: string | null;
   preview?: DrawObj | null;
   hoverId?: string | null;
+  vertical?: boolean;
+  handles?: boolean;
 }
 
 export const ACCENT = '#b8f53b';
@@ -23,7 +26,7 @@ export function tokenR(v: View, s: Settings) {
 
 export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dpr: number, o: RenderOpts): View {
   const b = o.board;
-  const v = makeView(b.field, cw, ch, o.mode === 'export' ? 0 : 6);
+  const v = makeView(b.field, cw, ch, o.mode === 'export' ? 0 : 6, o.vertical);
   const R = tokenR(v, o.settings);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
@@ -82,7 +85,7 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
   // items below players, balls above
   const items = b.objects.filter(x => x.kind === 'item') as ItemObj[];
   const players = b.objects.filter(x => x.kind === 'player') as PlayerObj[];
-  for (const it of items) if (it.type !== 'ball') drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
+  for (const it of items) if (it.type !== 'ball' && !isPersonItem(it.type)) drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
 
   // possession rings
   const balls = items.filter(i => i.type === 'ball');
@@ -96,6 +99,7 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
     }
   }
   for (const p of players) drawMovable(ctx, v, o, p, positions.get(p.id)!, R, owner.has(p.id));
+  for (const it of items) if (isPersonItem(it.type)) drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
   for (const it of balls) drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
 
   for (const d of b.drawings) if (d.kind === 'text' && visible(d)) drawText(ctx, v, d, R, d.id === o.selectedId);
@@ -107,16 +111,18 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
     ctx.restore();
   }
 
-  // selection ring for movable
+  // selection handles for movable
   if (o.selectedId && o.mode === 'edit') {
     const ob = b.objects.find(x => x.id === o.selectedId);
     if (ob) {
       const p = toScreen(v, positions.get(ob.id)!);
-      const rr = (ob.kind === 'item' ? itemExtent(ob, R, v) : R) + 5;
-      ctx.save();
-      ctx.strokeStyle = ACCENT; ctx.lineWidth = 2.5; ctx.shadowColor = ACCENT; ctx.shadowBlur = 10;
-      ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, Math.PI * 2); ctx.stroke();
-      ctx.restore();
+      if (ob.kind === 'player') {
+        ctx.save();
+        ctx.strokeStyle = ACCENT; ctx.lineWidth = 2.5; ctx.shadowColor = ACCENT; ctx.shadowBlur = 10;
+        ctx.beginPath(); ctx.arc(p.x, p.y, R + 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+      if (o.handles !== false) drawHandles(ctx, ob, objHandles(ob, p, R, v));
     }
   }
   return v;
@@ -172,6 +178,7 @@ function drawMarkings(ctx: CanvasRenderingContext2D, v: View, b: Board, _dpr: nu
     dot(L / 2, W / 2);
     for (const side of [0, 1]) {
       const x0 = side ? L : 0, dir = side ? -1 : 1;
+      if (!d.boxD) { const r = W * 0.22; ctx.beginPath(); ctx.arc(x0, W / 2, r, side ? Math.PI / 2 : -Math.PI / 2, side ? Math.PI * 1.5 : Math.PI / 2); ctx.stroke(); continue; }
       ctx.strokeRect(side ? L - d.boxD : 0, (W - d.boxW) / 2, d.boxD, d.boxW);
       if (d.smallD) ctx.strokeRect(side ? L - d.smallD : 0, (W - d.smallW) / 2, d.smallD, d.smallW);
       const sx = x0 + dir * d.spot;
@@ -198,7 +205,8 @@ function drawMarkings(ctx: CanvasRenderingContext2D, v: View, b: Board, _dpr: nu
     dashed(() => { ln(L / 3, 0, L / 3, W); ln(L * 2 / 3, 0, L * 2 / 3, W); });
   }
   if (f.lines === 'channels' || f.lines === 'positional') {
-    const ys = [(W - d.boxW) / 2, (W - d.smallW || W * 0.6) / 2, (W + (d.smallW || W * 0.4)) / 2, (W + d.boxW) / 2];
+    const bw = d.boxW || W * 0.6, sw = d.smallW || W * 0.3;
+    const ys = [(W - bw) / 2, (W - sw) / 2, (W + sw) / 2, (W + bw) / 2];
     dashed(() => ys.forEach(y => ln(0, y, L, y)));
   }
   if (f.lines === 'zones18') {
@@ -268,7 +276,7 @@ function drawTrails(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, R: nu
       }
     }
     if (pts.length < 2 || polyLength(pts) < 0.3) continue;
-    const col = isBall ? '#ffffff' : ob.kind === 'player' ? o.project.teams[ob.team].primary : '#fff';
+    const col = isBall ? '#ffffff' : ob.kind === 'player' ? playerKit(o.project, ob).shirt : '#fff';
     ctx.save();
     ctx.globalAlpha = 0.75;
     ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, R * 0.16);
@@ -282,14 +290,54 @@ function drawTrails(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, R: nu
 }
 
 // ---------------- objects ----------------
+export function itemAngle(it: ItemObj, v: View) { return ((it.rot || 0) - (v.vertical ? 90 : 0)) * Math.PI / 180; }
+
 export function itemExtent(it: ItemObj, R: number, v: View) {
-  switch (it.type) {
-    case 'goal': return 7.32 * it.scale * v.s / 2;
-    case 'minigoal': return 3 * it.scale * v.s / 2;
-    case 'ladder': return 4 * it.scale * v.s / 2;
-    case 'ball': return R * 0.5 * it.scale;
-    default: return R * 0.75 * it.scale;
+  if (isPersonItem(it.type)) return R * (it.scale || 1);
+  const b = itemBox(it, R, v.s);
+  return Math.max(b.w, b.h) / 2;
+}
+
+export interface Handles { c: Pt; corners: Pt[]; rotate: Pt; resize: Pt; del: Pt; }
+/** Screen positions of the on-object editing handles of an item or player. */
+export function objHandles(o: MovableObj, sp: Pt, R: number, v: View): Handles {
+  let w: number, h: number, a = 0;
+  if (o.kind === 'item' && !isPersonItem(o.type)) { const b = itemBox(o, R, v.s); w = b.w + 10; h = b.h + 10; a = itemAngle(o, v); }
+  else { const r = (o.kind === 'item' ? R * (o.scale || 1) : R) + 6; w = h = r * 2; }
+  const cs = Math.cos(a), sn = Math.sin(a);
+  const tr = (x: number, y: number) => ({ x: sp.x + x * cs - y * sn, y: sp.y + x * sn + y * cs });
+  return {
+    c: sp,
+    corners: [tr(-w / 2, -h / 2), tr(w / 2, -h / 2), tr(w / 2, h / 2), tr(-w / 2, h / 2)],
+    rotate: tr(0, -h / 2 - 26),
+    resize: tr(w / 2, h / 2),
+    del: tr(w / 2 + 4, -h / 2 - 4),
+  };
+}
+
+function drawHandles(ctx: CanvasRenderingContext2D, o: MovableObj, hd: Handles) {
+  ctx.save();
+  ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+  ctx.beginPath(); hd.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.stroke();
+  ctx.setLineDash([]);
+  if (o.kind === 'item') {
+    const topMid = { x: (hd.corners[0].x + hd.corners[1].x) / 2, y: (hd.corners[0].y + hd.corners[1].y) / 2 };
+    ctx.beginPath(); ctx.moveTo(topMid.x, topMid.y); ctx.lineTo(hd.rotate.x, hd.rotate.y); ctx.stroke();
+    // rotate
+    ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#0b1220'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(hd.rotate.x, hd.rotate.y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#0b1220'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(hd.rotate.x, hd.rotate.y, 4.5, -0.3, Math.PI * 1.4); ctx.stroke();
+    // resize
+    ctx.fillStyle = ACCENT; ctx.strokeStyle = '#0b1220'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.rect(hd.resize.x - 7, hd.resize.y - 7, 14, 14); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(hd.resize.x - 3, hd.resize.y + 3); ctx.lineTo(hd.resize.x + 3, hd.resize.y - 3); ctx.stroke();
   }
+  // delete
+  ctx.fillStyle = '#ef4444'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(hd.del.x, hd.del.y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(hd.del.x - 3.5, hd.del.y - 3.5); ctx.lineTo(hd.del.x + 3.5, hd.del.y + 3.5); ctx.moveTo(hd.del.x + 3.5, hd.del.y - 3.5); ctx.lineTo(hd.del.x - 3.5, hd.del.y + 3.5); ctx.stroke();
+  ctx.restore();
 }
 
 function drawMovable(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, ob: MovableObj, wp: Pt, R: number, hasBall = false) {
@@ -298,41 +346,51 @@ function drawMovable(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, ob: 
   else drawItem(ctx, v, ob, p, R);
 }
 
+export function playerKit(project: Project, pl: Pick<PlayerObj, 'team' | 'num' | 'gk' | 'color'>) {
+  const team = project.teams[pl.team];
+  const r = team.roster.find(x => x.num === pl.num);
+  const shirt = pl.color || r?.shirt || (pl.gk ? team.gkColor : team.primary);
+  const custom = !!(pl.color || r?.shirt);
+  return {
+    shirt, custom,
+    shorts: r?.shorts || (pl.gk ? team.gkShorts : team.shorts),
+    socks: r?.socks || (pl.gk ? team.gkColor : team.socks),
+    pattern: pl.gk || custom ? 'solid' as const : team.pattern,
+    secondary: team.secondary, number: team.numberColor,
+  };
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, o: RenderOpts, pl: PlayerObj, p: Pt, R: number, hasBall: boolean) {
   const team = o.project.teams[pl.team];
-  const fill = pl.gk ? team.gkColor : team.primary;
+  const kit = playerKit(o.project, pl);
   ctx.save();
-  // shadow
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.beginPath(); ctx.ellipse(p.x + R * 0.12, p.y + R * 0.22, R * 1.02, R * 0.9, 0, 0, Math.PI * 2); ctx.fill();
-  // body
   ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.closePath();
-  ctx.fillStyle = fill; ctx.fill();
-  if (!pl.gk && team.pattern !== 'solid') {
+  ctx.fillStyle = kit.shirt; ctx.fill();
+  if (kit.pattern !== 'solid') {
     ctx.save(); ctx.clip(); ctx.fillStyle = team.secondary;
-    if (team.pattern === 'stripes') for (let i = -2; i <= 2; i += 2) ctx.fillRect(p.x + (i - 0.5) * R * 0.4, p.y - R, R * 0.4, R * 2);
-    else if (team.pattern === 'hoops') for (let i = -2; i <= 2; i += 2) ctx.fillRect(p.x - R, p.y + (i - 0.5) * R * 0.4, R * 2, R * 0.4);
+    if (kit.pattern === 'stripes') for (let i = -2; i <= 2; i += 2) ctx.fillRect(p.x + (i - 0.5) * R * 0.4, p.y - R, R * 0.4, R * 2);
+    else if (kit.pattern === 'hoops') for (let i = -2; i <= 2; i += 2) ctx.fillRect(p.x - R, p.y + (i - 0.5) * R * 0.4, R * 2, R * 0.4);
     else ctx.fillRect(p.x, p.y - R, R, R * 2);
     ctx.restore();
   }
-  // glossy rim
   const g = ctx.createLinearGradient(p.x, p.y - R, p.x, p.y + R);
   g.addColorStop(0, 'rgba(255,255,255,0.35)'); g.addColorStop(0.5, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,0.25)');
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
-  ctx.lineWidth = Math.max(1.5, R * 0.13); ctx.strokeStyle = team.pattern === 'solid' || pl.gk ? team.secondary : 'rgba(0,0,0,0.55)';
+  ctx.lineWidth = Math.max(1.5, R * 0.13);
+  ctx.strokeStyle = kit.pattern === 'solid' ? (kit.custom ? 'rgba(0,0,0,0.6)' : (pl.gk ? '#111' : team.secondary)) : 'rgba(0,0,0,0.55)';
   ctx.stroke();
-  // number
   const label = String(pl.num);
   ctx.font = `800 ${R * (label.length > 2 ? 0.8 : 1.05)}px "Segoe UI", Roboto, Arial, sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.lineWidth = Math.max(2, R * 0.18); ctx.strokeStyle = 'rgba(0,0,0,0.45)';
   ctx.strokeText(label, p.x, p.y + R * 0.06);
-  ctx.fillStyle = team.numberColor; ctx.fillText(label, p.x, p.y + R * 0.06);
+  ctx.fillStyle = kit.custom ? contrastText(kit.shirt) : team.numberColor; ctx.fillText(label, p.x, p.y + R * 0.06);
   if (hasBall) {
     ctx.strokeStyle = ACCENT; ctx.lineWidth = Math.max(1.5, R * 0.12); ctx.setLineDash([R * 0.3, R * 0.2]);
     ctx.beginPath(); ctx.arc(p.x, p.y, R * 1.32, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
   }
-  // name tag
   const name = pl.name || team.roster.find(r => r.num === pl.num)?.name;
   if (name && o.settings.showNames) {
     ctx.font = `600 ${Math.max(9, R * 0.62)}px "Segoe UI", Roboto, sans-serif`;
@@ -345,118 +403,32 @@ function drawPlayer(ctx: CanvasRenderingContext2D, o: RenderOpts, pl: PlayerObj,
   ctx.restore();
 }
 
+export function contrastText(hex: string) {
+  const h = hex.replace('#', '');
+  const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+  const l = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return l > 0.6 ? '#111111' : '#ffffff';
+}
+
 function drawItem(ctx: CanvasRenderingContext2D, v: View, it: ItemObj, p: Pt, R: number) {
-  const k = it.scale;
   ctx.save();
   ctx.translate(p.x, p.y);
-  ctx.rotate(((it.rot || 0) - (v.vertical ? 90 : 0)) * Math.PI / 180);
-  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  const shadow = (fn: () => void) => { ctx.save(); ctx.translate(R * 0.1, R * 0.15); ctx.fillStyle = 'rgba(0,0,0,0.25)'; fn(); ctx.fill(); ctx.restore(); };
-  switch (it.type) {
-    case 'ball': {
-      const r = R * 0.48 * k;
-      shadow(() => { ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); });
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#111';
-      ctx.beginPath();
-      for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; const x = Math.cos(a) * r * 0.38, y = Math.sin(a) * r * 0.38; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-      ctx.closePath(); ctx.fill();
-      for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; ctx.beginPath(); ctx.arc(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95, r * 0.26, 0, Math.PI * 2); ctx.fill(); }
-      ctx.strokeStyle = '#222'; ctx.lineWidth = Math.max(1, r * 0.12); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
-      break;
-    }
-    case 'cone': {
-      const h = R * 0.95 * k;
-      shadow(() => { ctx.beginPath(); ctx.moveTo(0, -h * 0.7); ctx.lineTo(h * 0.6, h * 0.5); ctx.lineTo(-h * 0.6, h * 0.5); ctx.closePath(); });
-      ctx.fillStyle = it.color; ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(0, -h * 0.7); ctx.lineTo(h * 0.6, h * 0.5); ctx.lineTo(-h * 0.6, h * 0.5); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(-h * 0.28, -h * 0.05, h * 0.56, h * 0.16);
-      break;
-    }
-    case 'disc': {
-      const r = R * 0.6 * k;
-      shadow(() => { ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); });
-      ctx.fillStyle = it.color; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.arc(0, 0, r * 0.38, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
-      break;
-    }
-    case 'pole': {
-      const r = R * 0.3 * k;
-      ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(0, 0, R * 1.6 * k, r * 0.7);
-      ctx.fillStyle = it.color; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2; ctx.stroke();
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2); ctx.fill();
-      break;
-    }
-    case 'flag': {
-      const r = R * 0.18 * k;
-      ctx.fillStyle = '#ddd'; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = it.color; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(R * 1.1 * k, -R * 0.35 * k); ctx.lineTo(R * 0.1, -R * 0.75 * k); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 1; ctx.stroke();
-      break;
-    }
-    case 'goal': case 'minigoal': {
-      const w = (it.type === 'goal' ? 7.32 : 3) * k * v.s;
-      const dpt = (it.type === 'goal' ? 2 : 1.1) * k * v.s;
-      ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(0, -w / 2, dpt, w);
-      ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 0.8;
-      const n = Math.max(3, dpt / 5);
-      for (let x = n; x < dpt; x += n) { ctx.beginPath(); ctx.moveTo(x, -w / 2); ctx.lineTo(x, w / 2); ctx.stroke(); }
-      for (let y = -w / 2 + n; y < w / 2; y += n) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(dpt, y); ctx.stroke(); }
-      ctx.strokeStyle = it.color; ctx.lineWidth = Math.max(2, v.s * 0.18);
-      ctx.beginPath(); ctx.moveTo(0, -w / 2); ctx.lineTo(dpt, -w / 2); ctx.lineTo(dpt, w / 2); ctx.lineTo(0, w / 2); ctx.stroke();
-      ctx.lineWidth = Math.max(3, v.s * 0.28); ctx.beginPath(); ctx.moveTo(0, -w / 2); ctx.lineTo(0, w / 2); ctx.stroke();
-      break;
-    }
-    case 'ladder': {
-      const w = 4 * k * v.s, h = Math.max(R * 1.2, 0.8 * v.s);
-      ctx.strokeStyle = it.color; ctx.lineWidth = Math.max(1.5, R * 0.12);
-      ctx.beginPath(); ctx.moveTo(-w / 2, -h / 2); ctx.lineTo(w / 2, -h / 2); ctx.moveTo(-w / 2, h / 2); ctx.lineTo(w / 2, h / 2); ctx.stroke();
-      const n = 8;
-      for (let i = 0; i <= n; i++) { const x = -w / 2 + (w * i) / n; ctx.beginPath(); ctx.moveTo(x, -h / 2); ctx.lineTo(x, h / 2); ctx.stroke(); }
-      break;
-    }
-    case 'hurdle': {
-      const w = R * 1.6 * k;
-      ctx.strokeStyle = it.color; ctx.lineWidth = Math.max(2.5, R * 0.25);
-      ctx.beginPath(); ctx.moveTo(-w / 2, 0); ctx.lineTo(w / 2, 0); ctx.stroke();
-      ctx.lineWidth = Math.max(1.5, R * 0.12); ctx.strokeStyle = '#eee';
-      ctx.beginPath(); ctx.moveTo(-w / 2, -R * 0.3); ctx.lineTo(-w / 2, R * 0.3); ctx.moveTo(w / 2, -R * 0.3); ctx.lineTo(w / 2, R * 0.3); ctx.stroke();
-      break;
-    }
-    case 'mannequin': {
-      const s = R * k;
-      shadow(() => { ctx.beginPath(); ctx.ellipse(0, 0, s * 0.95, s * 0.55, 0, 0, Math.PI * 2); });
-      ctx.fillStyle = it.color; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 1.3;
-      ctx.beginPath(); ctx.ellipse(0, 0, s * 0.95, s * 0.5, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#f2d2b0'; ctx.beginPath(); ctx.arc(0, 0, s * 0.38, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      break;
-    }
-    case 'ring': {
-      const r = R * 0.8 * k;
-      ctx.strokeStyle = it.color; ctx.lineWidth = Math.max(2.5, R * 0.2);
-      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
-      break;
-    }
-    case 'ballbag': {
-      const r = R * 0.8 * k;
-      ctx.fillStyle = '#334155'; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff';
-      for (const [x, y] of [[-0.35, -0.3], [0.35, -0.3], [0, 0.35], [-0.4, 0.3], [0.4, 0.3], [0, -0.05]]) { ctx.beginPath(); ctx.arc(x * r, y * r, r * 0.25, 0, Math.PI * 2); ctx.fill(); }
-      break;
-    }
-    case 'coach': case 'neutral': {
-      ctx.rotate(-((it.rot || 0) - (v.vertical ? 90 : 0)) * Math.PI / 180);
-      const r = R * k;
-      ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.arc(r * 0.12, r * 0.2, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = it.color; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#111'; ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.stroke();
-      ctx.fillStyle = '#111'; ctx.font = `800 ${r * 1.0}px "Segoe UI", Roboto, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(it.type === 'coach' ? 'T' : 'N', 0, r * 0.06);
-      break;
-    }
+  if (isPersonItem(it.type)) {
+    const r = R * (it.scale || 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.arc(r * 0.12, r * 0.2, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = it.color; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    if (it.type === 'referee') { ctx.save(); ctx.clip(); ctx.fillStyle = '#facc15'; ctx.fillRect(-r, -r * 0.18, r * 2, r * 0.36); ctx.restore(); }
+    ctx.strokeStyle = it.type === 'referee' ? '#facc15' : '#111'; ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.stroke();
+    const L = personLetter(it.type);
+    ctx.fillStyle = contrastText(it.color); ctx.font = `800 ${r * (L.length > 1 ? 0.75 : 1.0)}px "Segoe UI", Roboto, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (it.type === 'referee') { ctx.lineWidth = 3; ctx.strokeStyle = '#111'; ctx.strokeText(L, 0, r * 0.06); ctx.fillStyle = '#fff'; }
+    ctx.fillText(L, 0, r * 0.06);
+    ctx.restore();
+    return;
   }
+  ctx.rotate(itemAngle(it, v));
+  ctx.scale(it.flipX ? -1 : 1, it.flipY ? -1 : 1);
+  drawItemShape(ctx, it, R, v.s);
   ctx.restore();
 }
 
@@ -467,8 +439,14 @@ export function drawItemIcon(c: HTMLCanvasElement, it: ItemObj, size: number) {
   c.style.width = c.style.height = size + 'px';
   const ctx = c.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const fake = { s: it.type === 'goal' ? size / 9 : it.type === 'ladder' ? size / 5 : size / 4, vertical: false } as View;
-  drawItem(ctx, fake, { ...it, rot: it.type === 'goal' || it.type === 'minigoal' ? 0 : it.rot }, { x: it.type === 'goal' || it.type === 'minigoal' ? size * 0.32 : size / 2, y: size / 2 }, it.type === 'ball' ? size * 0.62 : it.type === 'pole' || it.type === 'flag' || it.type === 'hurdle' ? size * 0.5 : size * 0.42);
+  // fit the item into the icon
+  let R = size * 0.32, s = size / 5;
+  const b = itemBox(it, R, s);
+  const k = Math.min((size * 0.86) / b.w, (size * 0.86) / b.h, isPersonItem(it.type) ? 1.2 : 2.2);
+  R *= k; s *= k;
+  const fake = { s, vertical: false } as View;
+  const rot = it.type === 'goal' ? -90 : 0;
+  drawItem(ctx, fake, { ...it, rot }, { x: size / 2, y: size / 2 }, isPersonItem(it.type) ? size * 0.36 : R);
 }
 
 export function drawPlayerIcon(c: HTMLCanvasElement, project: Project, settings: Settings, pl: PlayerObj, size: number) {

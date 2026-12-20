@@ -1,14 +1,32 @@
 export type TeamId = 'home' | 'away';
 export type Pattern = 'solid' | 'stripes' | 'hoops' | 'half';
 
-export interface RosterEntry { num: number; name: string; }
+export type Position = '' | 'GK' | 'DEF' | 'MID' | 'FWD';
+export type PlayerStatus = 'active' | 'injured' | 'suspended' | 'away';
+
+export interface RosterEntry {
+  num: number;
+  name: string;
+  pos?: Position;
+  role?: string;      // e.g. "Mbrojtës qendror"
+  foot?: 'R' | 'L' | 'B' | '';
+  born?: string;      // year or date
+  status?: PlayerStatus;
+  notes?: string;
+  shirt?: string;     // per-player kit override
+  shorts?: string;
+  socks?: string;
+}
 
 export interface Team {
   name: string;
-  primary: string;
-  secondary: string;
+  primary: string;     // shirt
+  secondary: string;   // pattern / trim
+  shorts: string;
+  socks: string;
   numberColor: string;
   gkColor: string;
+  gkShorts: string;
   pattern: Pattern;
   crest?: string; // data URL
   roster: RosterEntry[];
@@ -18,18 +36,19 @@ export type LineStyle = 'run' | 'pass' | 'dribble' | 'block' | 'double' | 'plain
 export type PathMode = 'straight' | 'curve' | 'free';
 
 export type ItemType =
-  | 'ball' | 'cone' | 'disc' | 'pole' | 'flag' | 'goal' | 'minigoal'
-  | 'ladder' | 'hurdle' | 'mannequin' | 'ring' | 'coach' | 'neutral' | 'ballbag';
+  | 'ball' | 'cone' | 'marker' | 'pole' | 'hurdle' | 'goal' | 'ladder' | 'ring'
+  | 'mannequin' | 'rebounder' | 'ballbag' | 'stick' | 'coach' | 'neutral' | 'referee';
 
 export interface Pt { x: number; y: number; }
 
 export interface PlayerObj {
   id: string; kind: 'player'; team: TeamId; num: number; name?: string; gk?: boolean;
+  color?: string; // shirt override on the board
   x: number; y: number;
 }
 export interface ItemObj {
-  id: string; kind: 'item'; type: ItemType; x: number; y: number;
-  rot: number; color: string; scale: number;
+  id: string; kind: 'item'; type: ItemType; variant: string; x: number; y: number;
+  rot: number; color: string; scale: number; flipX?: boolean; flipY?: boolean;
 }
 export type MovableObj = PlayerObj | ItemObj;
 
@@ -51,7 +70,7 @@ export interface FramePos { x: number; y: number; via?: string; }
 
 export type FieldLines =
   | 'full' | 'outline' | 'none' | 'thirds' | 'channels' | 'zones18' | 'grid' | 'positional' | 'training';
-export type FieldSize = '11' | '9' | '7' | '5';
+export type FieldSize = '11' | '9' | '7' | '5' | '4' | '3';
 export type FieldView = 'full' | 'half' | 'third' | 'box';
 
 export interface FieldCfg {
@@ -59,6 +78,7 @@ export interface FieldCfg {
   size: FieldSize;
   view: FieldView;
   vertical: boolean;
+  autoOrient?: boolean; // follow screen orientation
   goals: boolean;
   grass: 'stripes' | 'plain' | 'checks';
   color1: string;
@@ -86,14 +106,76 @@ export interface Board {
   frames: Record<string, FramePos>[]; // index 0 is unused (base positions live on objects)
   notes: Notes;
   category?: string;
+  age?: string;
+}
+
+// ---------- planning ----------
+export type MDDay = 'MD-4' | 'MD-3' | 'MD-2' | 'MD-1' | 'MD' | 'MD+1' | 'MD+2' | '';
+
+export interface SessionBlock {
+  id: string;
+  title: string;
+  minutes: number;
+  boardId?: string;     // linked board in the project
+  notes?: string;
+  intensity?: number;   // 1..5
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  date: string;         // yyyy-mm-dd
+  start: string;        // hh:mm
+  md: MDDay;
+  focus: string;
+  objective: string;
+  intensity: number;    // 1..5
+  blocks: SessionBlock[];
+  extraEquipment: string;
+}
+
+export interface DayPlan { md: MDDay; focus: string; intensity: number; minutes: number; sessionId?: string; notes?: string; }
+export interface Microcycle { weekStart: string; opponent: string; days: DayPlan[]; }
+
+export type Presence = '' | 'P' | 'A' | 'I' | 'L'; // present, absent, injured, late
+export interface AttendanceCell { s: Presence; r?: number; } // r = readiness 1..5
+
+export interface Matchday {
+  opponent: string;
+  date: string;
+  time: string;
+  venue: string;
+  competition: string;
+  kit: string;
+  meeting: string;
+  formation: string;
+  lineup: (number | null)[];   // shirt numbers in formation slot order
+  bench: number[];
+  captain: number | null;
+  setPieces: { corners: string; freeKicks: string; penalties: string; throwIns: string };
+  oppFormation: string;
+  oppStrengths: string;
+  oppWeaknesses: string;
+  oppKeyPlayers: string;
+  gamePlan: string;
+  boardId?: string;
+  notes: string;
+}
+
+export interface ClubData {
+  sessions: Session[];
+  week: Microcycle;
+  attendance: Record<string, Record<number, AttendanceCell>>; // sessionId -> shirt number -> cell
+  matchday: Matchday;
 }
 
 export interface Project {
-  version: 1;
+  version: 2;
   name: string;
   teams: Record<TeamId, Team>;
   boards: Board[];
   current: string;
+  club: ClubData;
 }
 
 export interface Settings {
@@ -115,6 +197,11 @@ export interface Settings {
   imageHeight: number;
   videoHeight: number;
   videoFps: number;
+  imageFormat: 'png' | 'jpeg' | 'webp';
+  videoFormat: 'mp4' | 'webm' | 'gif';
+  docFormat: 'pdf' | 'docx';
+  penOnly: boolean; // ignore finger touches while drawing with a stylus
+  show3dNumbers: boolean;
 }
 
 export type Tool =
