@@ -21,7 +21,7 @@ export interface Rect { x: number; y: number; w: number; h: number; }
 /** Visible world rectangle (meters) for the chosen camera view. */
 export function viewRect(f: FieldCfg): Rect {
   const d = fieldDims(f.size);
-  const m = Math.max(2.5, d.L * 0.035);
+  const m = Math.max(1.2, d.goal * 0.27) + Math.max(0.6, d.L * 0.006);
   switch (f.view) {
     case 'half': return { x: d.L / 2 - m, y: -m, w: d.L / 2 + m * 2, h: d.W + m * 2 };
     case 'third': return { x: d.L * 2 / 3 - m, y: -m, w: d.L / 3 + m * 2, h: d.W + m * 2 };
@@ -128,5 +128,45 @@ export function simplify(p: Pt[], tol: number): Pt[] {
   const out = [p[0]];
   for (let i = 1; i < p.length - 1; i++) if (dist(out[out.length - 1], p[i]) >= tol) out.push(p[i]);
   out.push(p[p.length - 1]);
+  return out;
+}
+
+/** Voronoi cells of points clipped to a rectangle (half-plane clipping, fine for ≤ 30 points). */
+export function voronoiCells(points: Pt[], r: Rect): Pt[][] {
+  const box: Pt[] = [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y }, { x: r.x + r.w, y: r.y + r.h }, { x: r.x, y: r.y + r.h }];
+  return points.map((p, i) => {
+    let poly = box;
+    for (let j = 0; j < points.length && poly.length; j++) {
+      if (i === j) continue;
+      const q = points[j];
+      const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2, nx = q.x - p.x, ny = q.y - p.y;
+      const inside = (a: Pt) => (a.x - mx) * nx + (a.y - my) * ny <= 0;
+      const out: Pt[] = [];
+      for (let k = 0; k < poly.length; k++) {
+        const a = poly[k], b = poly[(k + 1) % poly.length];
+        const ia = inside(a), ib = inside(b);
+        if (ia) out.push(a);
+        if (ia !== ib) {
+          const da = (a.x - mx) * nx + (a.y - my) * ny, db = (b.x - mx) * nx + (b.y - my) * ny;
+          const t = da / (da - db);
+          out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        }
+      }
+      poly = out;
+    }
+    return poly;
+  });
+}
+
+/** Team shape: links every player to his two nearest team-mates (no duplicates). */
+export function connectorPairs(points: Pt[]): [number, number][] {
+  const set = new Set<string>();
+  const out: [number, number][] = [];
+  points.forEach((p, i) => {
+    points.map((q, j) => ({ j, d: i === j ? Infinity : dist(p, q) })).sort((a, b) => a.d - b.d).slice(0, 2).forEach(({ j }) => {
+      const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+      if (!set.has(key) && isFinite(dist(p, points[j]))) { set.add(key); out.push([i, j]); }
+    });
+  });
   return out;
 }

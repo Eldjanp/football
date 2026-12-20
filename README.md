@@ -2,6 +2,24 @@
 
 Tabelë taktike profesionale për trajnerët e futbollit, për **Windows** dhe **Android** nga i njëjti kod.
 
+## Versioni 0.3
+
+- **Panel më i gjerë:** fusha ka më pak bar jashtë vijave, dhe hapësira e fituar i shkon panelit të mjeteve dhe ekipeve.
+- **Pajisjet në një listë të vetme:** shfleton me scroll. Butonat lart të çojnë te kategoria. Topat janë vetëm futbolli, në 7 modele: klasik, modern, me yje, retro, stërvitje, me ngjyrë, nr. 4.
+- **Efektet:** lidhjet mes shokëve, gjurma, theksimi me prozhektor dhe zonat Voronoi. Ka edhe kyçje të objekteve dhe tekst që rrotullohet.
+- **3D e re:**
+  - Lojtarët janë me nyje (gjunjë, bërryla, kokë me flokë). Kur vrapojnë, anohen përpara. Kur pasojnë, godasin topin me këmbë. Portieri qëndron në pozicion gatishmërie.
+  - Topi është top futbolli i vërtetë dhe rrotullohet rreth qendrës së vet. Pasimet e gjata fluturojnë në hark.
+  - Kamera ka rrjetë me 9 kënde dhe pamje taktike. Me klik dyfish mbi një lojtar, kamera e ndjek.
+  - Numrat dhe emrat ndizen e fiken veç për secilin ekip. Ka shkallë të lojtarëve dhe efektet në 3D.
+  - Te Cilësimet 3D zgjedh modelin (burrë, grua, fëmijë), ngjyrat e lëkurës, portierin dhe cilësinë. Ka edhe një dritare ndihme, dhe me shigjetat e tastierës lëviz kamerën.
+- **Biblioteka: 93 shabllone.**
+  - 15 goditje standarde: kornera të shkurtër, në shtyllën e parë dhe të dytë, mbrojtje njeri më njeri, gjuajtje të lira, penallti, hedhje anësore, fillimi i lojës, goditje nga porta.
+  - 14 animacione: overlap, underlap, lojtari i tretë, ndryshimi i krahut, kundër-presing, blloku i ulët, presing, pasim në thellësi, ndërtim 3+1, sulm i shpejtë, një-dy.
+  - 8 formacione.
+  - Kategoritë e reja Ngrohje, Posedim dhe Mbrojtje.
+  - Mosha e re **U-16**.
+
 ## Versioni 0.2
 
 **Tabela taktike**
@@ -57,7 +75,7 @@ npm run android:apk  # .apk (kërkon Android SDK + JDK 21)
 Çdo `push` në `main` ndërton në **Actions** instaluesin për Windows dhe APK-në për Android. Për një version me faqe shkarkimi:
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 Kjo krijon një **Release** me `.exe` dhe `.apk`.

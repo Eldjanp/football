@@ -5,7 +5,7 @@ import { h, modal, seg, field, toast, swatches, promptDialog, confirmDialog, ico
 import { icon } from './icons';
 import { T, setLang } from './i18n';
 import { renderBoard, exportImage, exportDoc, exportVideo, type Aspect, type DocTemplate, sizeFor, videoMime } from './export';
-import { newBoard, stepCount, loadLibrary, saveLibrary, cloneBoard, normalizeProject, uid } from './store';
+import { newBoard, stepCount, loadLibrary, saveLibrary, cloneBoard, normalizeProject, uid, defaultEffects } from './store';
 import { TEMPLATES, CATEGORIES, AGES } from './templates';
 import { drawPlayerIcon } from './render';
 import { pickFile, imageToDataURL, encodeShare, decodeShare } from './platform';
@@ -468,4 +468,33 @@ export function openLibraryDialog(app: App) {
   };
   draw();
   close = modal(T('Biblioteka & shabllonet', 'Library & templates'), body, [], { wide: true, cls: 'xl' });
+}
+
+// ======================= EFFECTS =======================
+export function openEffectsDialog(app: App) {
+  const b = app.board;
+  const fx = (b.effects ||= defaultEffects());
+  const s = app.settings;
+  const body = h('div', { class: 'fx-dlg' });
+  const draw = () => {
+    body.innerHTML = '';
+    const card = (ic: string, title: string, desc: string, on: boolean, toggle: () => void, extra?: Node) => h('div', { class: `fx-card ${on ? 'on' : ''}` },
+      h('button', { class: 'fx-main', onclick: () => { app.commit(toggle); draw(); }, html: icon(ic, 46) + `<b>${title}</b>` }),
+      h('small', { class: 'muted' }, desc), extra || null);
+    const trailOn = s.showHomePath || s.showAwayPath || s.showBallPath;
+    body.append(h('div', { class: 'fx-grid' },
+      card('effects', T('Lidhjet', 'Connectors'), T('Vija mes shokëve të skuadrës – tregon formën dhe distancat.', 'Lines between team-mates – shows shape and distances.'), fx.connectors !== 'none',
+        () => { fx.connectors = fx.connectors === 'none' ? 'home' : 'none'; },
+        seg([{ id: 'home', label: app.project.teams.home.name }, { id: 'away', label: app.project.teams.away.name }, { id: 'both', label: T('Të dy', 'Both') }], (fx.connectors === 'none' ? 'home' : fx.connectors) as any, v => { app.commit(() => { fx.connectors = v as any; }); draw(); }, 'wrap')),
+      card('trail', T('Gjurma', 'Trail'), T('Vija e lëvizjes së lojtarëve dhe topit gjatë animacionit.', 'Path of players and ball during the animation.'), trailOn,
+        () => { const v = !trailOn; s.showHomePath = s.showAwayPath = s.showBallPath = v; app.saveSettings(); }),
+      card('spot', T('Theksimet', 'Highlights'), T('Prozhektor nën lojtarët kyç. Zgjidh lojtarin dhe shtyp "Thekso".', 'Spotlight under key players. Select a player and press "Highlight".'), fx.highlights.length > 0,
+        () => { fx.highlights = fx.highlights.length ? [] : b.objects.filter(o => o.kind === 'player' && o.team === 'home' && !o.gk).slice(0, 3).map(o => o.id); },
+        h('small', {}, `${fx.highlights.length} ${T('të theksuar', 'highlighted')}`)),
+      card('voronoi', 'Voronoi', T('Ndan fushën në zona: çdo hapësirë i takon lojtarit më të afërt.', 'Splits the pitch into zones: each space belongs to the nearest player.'), fx.voronoi,
+        () => { fx.voronoi = !fx.voronoi; }),
+    ));
+  };
+  draw();
+  modal(T('Efektet', 'Effects'), body, [{ label: 'OK', kind: 'primary', onClick: () => app.refreshAll() }], { wide: true });
 }

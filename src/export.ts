@@ -1,7 +1,7 @@
 import type { Board, Project, Settings } from './types';
 import { render } from './render';
 import { viewRect } from './geometry';
-import { ease, stepCount } from './store';
+import { stepCount } from './store';
 import { saveBlob } from './platform';
 import { T } from './i18n';
 import { reportPDF, reportDOCX, type Report, type Block } from './report';
@@ -66,7 +66,7 @@ function timeline(b: Board, s: Settings) {
     if (tt > 0) {
       const k = Math.floor(tt / dur);
       if (k >= steps - 1) step = steps - 1;
-      else { anim = { k, t: ease(s.easing, (tt - k * dur) / dur) }; step = k; }
+      else { anim = { k, t: (tt - k * dur) / dur }; step = k; }
     }
     return { step, anim };
   };

@@ -20,10 +20,11 @@ export const ITEM_CATS: { id: string; name: () => string }[] = [
 const v = (id: string, sq: string, en: string, color: string): VariantDef => ({ id, name: () => T(sq, en), color });
 
 export const ITEM_DEFS: ItemDef[] = [
-  { type: 'ball', cat: 'balls', name: () => T('Top', 'Ball'), colors: true, variants: [
-    v('classic', 'Klasik', 'Classic', '#ffffff'), v('color', 'Me ngjyrë', 'Coloured', '#facc15'),
-    v('small', 'I vogël (nr. 3–4)', 'Small (size 3–4)', '#ffffff'), v('futsal', 'Futsall', 'Futsal', '#facc15'),
-    v('medicine', 'Medicinal', 'Medicine ball', '#7c2d12'), v('tennis', 'Tenisi', 'Tennis ball', '#d9f99d'),
+  { type: 'ball', cat: 'balls', name: () => T('Top futbolli', 'Football'), colors: true, variants: [
+    v('classic', 'Klasik', 'Classic', '#ffffff'), v('modern', 'Modern', 'Modern', '#ef4444'),
+    v('star', 'Me yje', 'Stars', '#1d4ed8'), v('retro', 'Retro (lëkurë)', 'Retro (leather)', '#8b5a2b'),
+    v('training', 'Stërvitje (fosforeshent)', 'Training (hi-vis)', '#e3ff2e'), v('color', 'Me ngjyrë', 'Coloured', '#facc15'),
+    v('small', 'Nr. 4 (fëmijë)', 'Size 4 (kids)', '#ffffff'),
   ] },
   { type: 'cone', cat: 'cones', name: () => T('Kon', 'Cone'), colors: true, variants: [
     v('tall', 'Kon i lartë', 'Tall cone', '#ff7a1a'), v('small', 'Kon i vogël', 'Small cone', '#ff7a1a'),
@@ -87,6 +88,7 @@ export function migrateItem(o: any): ItemObj {
     disc: ['marker', 'disc'], minigoal: ['goal', 'mini'], flag: ['pole', 'corner'], ballbag: ['ballbag', 'bag'],
   };
   if (map[o.type]) { const [t, vr] = map[o.type]; o.type = t; o.variant = vr; }
+  if (o.type === 'ball' && ['tennis', 'medicine', 'futsal'].includes(o.variant)) o.variant = o.variant === 'futsal' ? 'color' : 'classic';
   if (!o.variant) o.variant = itemDef(o.type)?.variants[0].id || '';
   if (o.type === 'pole' && o.variant === 'slalom' && !o.color) o.color = '#facc15';
   return o as ItemObj;
@@ -118,7 +120,7 @@ export function itemBox(it: ItemObj, R: number, s: number): { w: number; h: numb
   }
 }
 
-const ballK = (vr: string) => ({ classic: 1, color: 1, small: 0.78, futsal: 0.85, medicine: 1.35, tennis: 0.55 } as Record<string, number>)[vr] || 1;
+const ballK = (vr: string) => (vr === 'small' ? 0.82 : 1);
 
 function shade(hex: string, amt: number) {
   const h = hex.replace('#', '');
@@ -139,36 +141,7 @@ export function drawItemShape(ctx: CanvasRenderingContext2D, it: ItemObj, R: num
   };
   switch (it.type) {
     case 'ball': {
-      const r = w / 2;
-      shadowEllipse(r * 0.18, r * 0.25, r, r);
-      if (it.variant === 'tennis') {
-        ctx.fillStyle = c; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, r * 0.18);
-        ctx.beginPath(); ctx.arc(-r * 0.9, 0, r * 0.75, -1.1, 1.1); ctx.stroke();
-        ctx.beginPath(); ctx.arc(r * 0.9, 0, r * 0.75, Math.PI - 1.1, Math.PI + 1.1); ctx.stroke();
-      } else if (it.variant === 'medicine') {
-        const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
-        g.addColorStop(0, light); g.addColorStop(1, dark);
-        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = Math.max(1, r * 0.14);
-        ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.stroke();
-        ctx.beginPath(); ctx.ellipse(0, 0, r * 0.35, r, 0, 0, Math.PI * 2); ctx.stroke();
-      } else {
-        const base = it.variant === 'classic' || it.variant === 'small' ? '#ffffff' : c;
-        const patch = it.variant === 'classic' || it.variant === 'small' ? '#111' : it.variant === 'futsal' ? '#1e3a8a' : '#111';
-        ctx.fillStyle = base; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-        ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.clip();
-        ctx.fillStyle = it.variant === 'color' ? '#ffffff' : patch;
-        ctx.beginPath();
-        for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; const x = Math.cos(a) * r * 0.38, y = Math.sin(a) * r * 0.38; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-        ctx.closePath(); ctx.fill();
-        for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; ctx.beginPath(); ctx.arc(Math.cos(a) * r * 0.98, Math.sin(a) * r * 0.98, r * 0.27, 0, Math.PI * 2); ctx.fill(); }
-        const g = ctx.createRadialGradient(-r * 0.35, -r * 0.35, r * 0.1, 0, 0, r * 1.1);
-        g.addColorStop(0, 'rgba(255,255,255,0.35)'); g.addColorStop(1, 'rgba(0,0,0,0.25)');
-        ctx.fillStyle = g; ctx.fillRect(-r, -r, r * 2, r * 2);
-        ctx.restore();
-      }
-      ctx.strokeStyle = '#222'; ctx.lineWidth = Math.max(1, r * 0.1); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+      drawFootball(ctx, w / 2, it.variant, c);
       break;
     }
     case 'cone': {
@@ -342,3 +315,54 @@ export function drawItemShape(ctx: CanvasRenderingContext2D, it: ItemObj, R: num
 /** People tokens (coach, joker, referee) are drawn upright like players. */
 export const isPersonItem = (t: ItemType) => t === 'coach' || t === 'neutral' || t === 'referee';
 export const personLetter = (t: ItemType) => (t === 'coach' ? T('T', 'C') : t === 'referee' ? T('GJ', 'R') : 'J');
+
+/** Top-view football in different designs (all of them footballs). */
+export function drawFootball(ctx: CanvasRenderingContext2D, r: number, variant: string, color: string) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(r * 0.2, r * 0.28, r, r * 0.95, 0, 0, Math.PI * 2); ctx.fill();
+  const base = variant === 'retro' ? color : variant === 'training' ? color : variant === 'color' ? color : '#ffffff';
+  ctx.fillStyle = base; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.clip();
+  const pentagons = (fill: string, size = 0.27) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; const x = Math.cos(a) * r * 0.38, y = Math.sin(a) * r * 0.38; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.closePath(); ctx.fill();
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5 + Math.PI / 5; ctx.beginPath(); ctx.arc(Math.cos(a) * r * 1.0, Math.sin(a) * r * 1.0, r * size, 0, Math.PI * 2); ctx.fill(); }
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = Math.max(0.6, r * 0.05);
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; ctx.beginPath(); ctx.moveTo(Math.cos(a) * r * 0.38, Math.sin(a) * r * 0.38); ctx.lineTo(Math.cos(a) * r * 0.75, Math.sin(a) * r * 0.75); ctx.stroke(); }
+  };
+  if (variant === 'classic' || variant === 'small') pentagons('#111111');
+  else if (variant === 'training') pentagons('#111111', 0.24);
+  else if (variant === 'color') pentagons('#ffffff');
+  else if (variant === 'modern') {
+    ctx.fillStyle = color;
+    for (let i = 0; i < 3; i++) {
+      ctx.save(); ctx.rotate(i * Math.PI * 2 / 3);
+      ctx.beginPath(); ctx.moveTo(-r * 0.1, -r * 0.2); ctx.bezierCurveTo(r * 0.5, -r * 0.7, r * 1.1, -r * 0.2, r * 1.1, r * 0.1); ctx.bezierCurveTo(r * 0.7, -r * 0.15, r * 0.3, -r * 0.2, -r * 0.1, -r * 0.2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.strokeStyle = '#111'; ctx.lineWidth = Math.max(0.7, r * 0.06);
+    for (let i = 0; i < 3; i++) { ctx.save(); ctx.rotate(i * Math.PI * 2 / 3 + 0.5); ctx.beginPath(); ctx.arc(r * 0.55, 0, r * 0.5, Math.PI * 0.6, Math.PI * 1.4); ctx.stroke(); ctx.restore(); }
+  } else if (variant === 'star') {
+    const star = (cx: number, cy: number, s: number) => {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5; const rr = i % 2 ? s * 0.42 : s; const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      ctx.closePath(); ctx.fill();
+    };
+    ctx.fillStyle = color; star(0, 0, r * 0.5);
+    ctx.fillStyle = '#111827';
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + Math.PI / 5 + i * Math.PI * 2 / 5; star(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95, r * 0.36); }
+  } else if (variant === 'retro') {
+    ctx.strokeStyle = 'rgba(40,20,5,0.75)'; ctx.lineWidth = Math.max(0.7, r * 0.06);
+    for (const k of [-0.33, 0, 0.33]) { ctx.beginPath(); ctx.moveTo(-r, k * r); ctx.lineTo(r, k * r); ctx.stroke(); }
+    for (const k of [-0.5, 0.5]) { ctx.beginPath(); ctx.moveTo(k * r, -r); ctx.lineTo(k * r, r); ctx.stroke(); }
+    ctx.fillStyle = 'rgba(60,30,10,0.9)'; ctx.fillRect(-r * 0.25, -r * 0.05, r * 0.5, r * 0.1);
+  }
+  const g = ctx.createRadialGradient(-r * 0.35, -r * 0.38, r * 0.05, 0, 0, r * 1.05);
+  g.addColorStop(0, 'rgba(255,255,255,0.55)'); g.addColorStop(0.35, 'rgba(255,255,255,0.05)'); g.addColorStop(1, 'rgba(0,0,0,0.32)');
+  ctx.fillStyle = g; ctx.fillRect(-r, -r, r * 2, r * 2);
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(20,20,20,0.85)'; ctx.lineWidth = Math.max(0.8, r * 0.08); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}

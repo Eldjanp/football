@@ -2,19 +2,20 @@ import type {
   Board, DrawObj, ItemObj, ItemType, LineObj, LineStyle, MovableObj, PathMode, PlayerObj, Project, Pt, Settings, ShapeObj, TeamId, TextObj, Tool,
 } from './types';
 import {
-  History, autosave, cloneBoard, defaultField, ease, loadProject, loadSettings, mirrorBoard, newBoard, newProject,
+  History, autosave, cloneBoard, defaultField, loadProject, loadSettings, mirrorBoard, newBoard, newProject,
   normalizeProject, posAt, saveSettings, setPos, stepCount, uid,
 } from './store';
 import { render, tokenR, itemExtent, lineWidthPx, textBox, drawItemIcon, drawPlayerIcon, objHandles, playerKit, ACCENT } from './render';
-import { type View, dist, distToPoly, samplePath, simplify, toScreen, toWorld, fieldDims } from './geometry';
+import { type View, dist, distToPoly, samplePath, simplify, toScreen, toWorld, fieldDims, viewRect } from './geometry';
 import { icon, lineStyleIcon, pathModeIcon } from './icons';
 import { T, setLang } from './i18n';
 import { h, iconBtn, toast, promptDialog, confirmDialog, choiceDialog, seg, field, swatches, modal } from './ui';
 import { FORMATIONS, applyFormation, makePlayer } from './templates';
 import { ITEM_DEFS, ITEM_CATS, ITEM_COLORS, itemDef, itemName, makeItem, isPersonItem } from './items';
 import { pickFile, isNative, saveBlob } from './platform';
-import { openFieldDialog, openBoardsDialog, openShareDialog, openSettingsDialog, openTeamDialog, openLibraryDialog } from './dialogs';
+import { openFieldDialog, openBoardsDialog, openShareDialog, openSettingsDialog, openTeamDialog, openLibraryDialog, openEffectsDialog } from './dialogs';
 import { escapeHtml } from './util';
+import { defaultEffects } from './store';
 
 export type Pending =
   | { kind: 'player'; team: TeamId; num: number }
@@ -148,7 +149,22 @@ export class App {
 
   applyTheme() { document.documentElement.dataset.theme = this.settings.theme; }
 
+  /** Give the side panel(s) the space that would otherwise be empty grass beside the pitch. */
+  layoutPanels() {
+    const main = this.els.main;
+    if (!main || this.compact || !this.panelOpen || this.view !== 'board') { main?.style.removeProperty('--side-w'); return; }
+    const W = main.clientWidth, H = main.clientHeight - 16;
+    if (W < 200 || H < 100) return;
+    const r = viewRect(this.board.field);
+    const ratio = this.vertical ? r.h / r.w : r.w / r.h;
+    const need = H * ratio + 16;
+    const sides = this.split ? 2 : 1;
+    const w = Math.round(Math.max(340, Math.min(this.split ? 460 : 620, (W - need) / sides)));
+    if (main.style.getPropertyValue('--side-w') !== w + 'px') main.style.setProperty('--side-w', w + 'px');
+  }
+
   resize() {
+    this.layoutPanels();
     const wrap = this.canvas.parentElement!;
     const r = wrap.getBoundingClientRect();
     this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
@@ -185,6 +201,7 @@ export class App {
     this.els.main.classList.toggle('split', this.split);
     this.els.main.classList.toggle('panel-closed', !this.compact && !this.panelOpen);
     this.els.main.classList.toggle('sheet-open', this.compact && this.sheetOpen);
+    this.layoutPanels();
     this.requestDraw();
   }
 
@@ -268,12 +285,14 @@ export class App {
     b.objects = b.objects.filter(o => o.id !== id);
     b.drawings = b.drawings.filter(d => d.id !== id);
     b.frames.forEach(f => { delete f[id]; Object.values(f).forEach(p => { if (p.via === id) delete p.via; }); });
+    if (b.effects) b.effects.highlights = b.effects.highlights.filter(x => x !== id);
     if (this.selectedId === id) this.selectedId = null;
   }
 
   deleteSelected() {
     if (!this.selectedId) return;
     const id = this.selectedId;
+    if (this.findObj(id)?.locked) { toast(T('Objekti është i kyçur. Zhbllokoje fillimisht.', 'The object is locked. Unlock it first.')); return; }
     this.commit(() => this.removeObj(id));
   }
 
@@ -421,7 +440,7 @@ export class App {
         return;
       }
       this.step = k;
-      this.anim = { k, t: ease(this.settings.easing, (el - k * dur) / dur) };
+      this.anim = { k, t: (el - k * dur) / dur };
       this.draw();
       this.updateStepChips();
       requestAnimationFrame(loop);
@@ -585,6 +604,11 @@ export class App {
       iconBtn('undo', T('Zhbëj (Ctrl+Z)', 'Undo (Ctrl+Z)'), () => this.undo(), { label: this.compact ? '' : T('Zhbëj', 'Undo') }),
       iconBtn('redo', T('Ribëj (Ctrl+Y)', 'Redo (Ctrl+Y)'), () => this.redo(), { label: this.compact ? '' : T('Ribëj', 'Redo') }),
     ));
+    const fx = this.board.effects;
+    const fxOn = !!fx && (fx.connectors !== 'none' || fx.voronoi || fx.highlights.length > 0);
+    r.append(h('div', { class: 'tb-grp' },
+      iconBtn('effects', T('Efektet: lidhjet, gjurma, theksimet, Voronoi', 'Effects: connectors, trail, highlights, Voronoi'), () => openEffectsDialog(this), { label: this.compact || window.innerHeight < 560 ? '' : T('Efektet', 'Effects'), active: fxOn }),
+    ));
     r.append(h('div', { class: 'tb-grp' },
       iconBtn('clear', T('Pastro skemën', 'Clear board'), async () => {
         if (await confirmDialog(T('Të fshihen të gjithë lojtarët, pajisjet dhe vizatimet nga kjo skemë?', 'Delete all players, equipment and drawings from this board?'), T('Pastro', 'Clear'), true))
@@ -636,7 +660,15 @@ export class App {
     // select tool: quick actions for the selection
     const sel = this.findObj(this.selectedId);
     const upd = (fn: () => void) => this.commit(fn, true);
-    const delGrp = () => grp(iconBtn('copy', T('Dyfisho', 'Duplicate'), () => this.duplicateSelected()), iconBtn('trash', T('Fshi (Delete)', 'Delete'), () => this.deleteSelected(), { cls: 'danger' }));
+    const lockBtn = (o: { locked?: boolean }) => iconBtn(o.locked ? 'lock' : 'unlock', o.locked ? T('E kyçur – kliko për ta zhbllokuar', 'Locked – click to unlock') : T('Kyçe (nuk lëviz dot)', 'Lock (cannot be moved)'), () => upd(() => { o.locked = !o.locked || undefined; }), { active: !!o.locked, label: o.locked ? T('E kyçur', 'Locked') : '' });
+    const hlBtn = (id: string) => {
+      const on = !!this.board.effects?.highlights.includes(id);
+      return iconBtn('spot', T('Thekso me prozhektor', 'Highlight with a spotlight'), () => upd(() => {
+        const fx = (this.board.effects ||= defaultEffects());
+        fx.highlights = on ? fx.highlights.filter(x => x !== id) : [...fx.highlights, id];
+      }), { active: on, label: T('Thekso', 'Highlight') });
+    };
+    const delGrp = (o?: { locked?: boolean }) => grp(...(o ? [lockBtn(o)] : []), iconBtn('copy', T('Dyfisho', 'Duplicate'), () => this.duplicateSelected()), iconBtn('trash', T('Fshi (Delete)', 'Delete'), () => this.deleteSelected(), { cls: 'danger', disabled: !!o?.locked }));
     if (sel && sel.kind === 'item') {
       o.append(grp(label(itemName(sel))));
       if (!isPersonItem(sel.type)) {
@@ -655,7 +687,8 @@ export class App {
         iconBtn('plus', T('Zmadho', 'Bigger'), () => upd(() => { sel.scale = Math.min(4, +(sel.scale + 0.1).toFixed(2)); })),
       ));
       if (itemDef(sel.type)?.colors) o.append(grp(swatches(sel.color, c => upd(() => { sel.color = c; this.itemColors[sel.type] = c; }), ITEM_COLORS)));
-      o.append(delGrp());
+      if (isPersonItem(sel.type)) o.append(grp(hlBtn(sel.id)));
+      o.append(delGrp(sel));
       return;
     }
     if (sel && sel.kind === 'player') {
@@ -663,15 +696,25 @@ export class App {
       o.append(grp(label(`${this.project.teams[sel.team].name} #${sel.num}`)));
       o.append(grp(label(T('Fanella', 'Shirt')), swatches(kit.shirt, c => upd(() => { sel.color = c; }), KIT_COLORS)));
       if (sel.color) o.append(grp(h('button', { class: 'opt', onclick: () => upd(() => { sel.color = undefined; }) }, T('Ngjyra e ekipit', 'Team colour'))));
-      o.append(grp(h('button', { class: `opt ${sel.gk ? 'on' : ''}`, onclick: () => upd(() => { sel.gk = !sel.gk || undefined; }) }, T('Portier', 'Goalkeeper'))));
-      o.append(delGrp());
+      o.append(grp(h('button', { class: `opt ${sel.gk ? 'on' : ''}`, onclick: () => upd(() => { sel.gk = !sel.gk || undefined; }) }, T('Portier', 'Goalkeeper')), hlBtn(sel.id)));
+      o.append(delGrp(sel));
       return;
     }
     if (sel) {
       o.append(grp(label(sel.kind === 'line' ? (LINE_STYLES.find(s => s.id === sel.style)?.name() || '') : sel.kind === 'shape' ? T('Zona', 'Zone') : T('Teksti', 'Text'))));
       o.append(grp(swatches(sel.color, c => upd(() => { (sel as any).color = c; }))));
       if (sel.kind === 'line') o.append(grp(...LINE_STYLES.map(s => h('button', { class: `opt ${sel.style === s.id ? 'on' : ''}`, title: s.name(), html: lineStyleIcon(s.id), onclick: () => upd(() => { sel.style = s.id; }) }))));
-      o.append(delGrp());
+      if (sel.kind === 'text') {
+        o.append(grp(
+          h('button', { class: 'opt', title: T('Më e vogël', 'Smaller'), onclick: () => upd(() => { sel.size = Math.max(6, sel.size - 2); }) }, 'A−'),
+          h('span', { class: 'opt-lbl' }, String(sel.size)),
+          h('button', { class: 'opt', title: T('Më e madhe', 'Bigger'), onclick: () => upd(() => { sel.size = Math.min(48, sel.size + 2); }) }, 'A+'),
+          iconBtn('rotate', T('Rrotullo 15°', 'Rotate 15°'), () => upd(() => { sel.rot = ((sel.rot || 0) + 15) % 360; })),
+          h('button', { class: `opt ${sel.bg ? 'on' : ''}`, onclick: () => upd(() => { sel.bg = !sel.bg; }) }, T('Sfond', 'Background')),
+          iconBtn('edit', T('Ndrysho tekstin', 'Edit text'), () => { promptDialog(T('Ndrysho tekstin', 'Edit text'), sel.text, true).then(t => { if (t !== null && t.trim()) upd(() => { sel.text = t; }); }); }),
+        ));
+      }
+      o.append(delGrp(sel));
       return;
     }
     o.classList.add('idle');
@@ -832,25 +875,50 @@ export class App {
   }
 
   renderItemsTab(body: HTMLElement) {
-    body.append(h('div', { class: 'cat-chips' }, ...ITEM_CATS.map(c => h('button', { class: this.itemCat === c.id ? 'on' : '', onclick: () => { this.itemCat = c.id; this.renderSide(); } }, c.name()))));
-    body.append(h('p', { class: 'muted small' }, T('Zgjidh ngjyrën, pastaj tërhiq ose prek llojin – mund të vendosësh sa të duash.', 'Pick a colour, then drag or tap a type – place as many as you like.')));
-    ITEM_DEFS.filter(d => d.cat === this.itemCat).forEach(d => {
-      const color = this.itemColors[d.type];
-      const sec = h('div', { class: 'item-sec' }, h('div', { class: 'item-sec-head' }, h('b', {}, d.name())));
-      if (d.colors) sec.append(swatches(color || d.variants[0].color, c => { this.itemColors[d.type] = c; this.renderSide(); }, ITEM_COLORS));
-      const grid = h('div', { class: 'items-grid' });
-      d.variants.forEach(vr => {
-        const col = d.colors ? (color || vr.color) : vr.color;
-        const c = h('canvas');
-        drawItemIcon(c, makeItem(d.type, 0, 0, vr.id, col), 44);
-        const on = this.pending?.kind === 'item' && this.pending.type === d.type && this.pending.variant === vr.id;
-        const btn = h('button', { class: `item-btn ${on ? 'on' : ''}` }, c, h('span', {}, vr.name()));
-        this.makeDraggable(btn, () => ({ kind: 'item', type: d.type, variant: vr.id, color: col }));
-        grid.append(btn);
+    const nav = h('div', { class: 'cat-chips sticky' });
+    body.append(nav);
+    body.append(h('p', { class: 'muted small' }, T('Rrëshqit poshtë për të parë të gjitha pajisjet. Zgjidh ngjyrën, pastaj tërhiq ose prek – mund të vendosësh sa të duash.', 'Scroll to see all equipment. Pick a colour, then drag or tap – place as many as you like.')));
+    const sections: Record<string, HTMLElement> = {};
+    ITEM_CATS.forEach(cat => {
+      const head = h('h4', { class: 'cat-head', 'data-cat': cat.id }, cat.name());
+      sections[cat.id] = head;
+      body.append(head);
+      ITEM_DEFS.filter(d => d.cat === cat.id).forEach(d => {
+        const color = this.itemColors[d.type];
+        const sec = h('div', { class: 'item-sec' }, h('div', { class: 'item-sec-head' }, h('b', {}, d.name())));
+        if (d.colors) sec.append(swatches(color || d.variants[0].color, c => { this.itemColors[d.type] = c; this.renderSide(); }, ITEM_COLORS));
+        const grid = h('div', { class: 'items-grid' });
+        d.variants.forEach(vr => {
+          const col = d.colors ? (color || vr.color) : vr.color;
+          const c = h('canvas');
+          drawItemIcon(c, makeItem(d.type, 0, 0, vr.id, col), 48);
+          const on = this.pending?.kind === 'item' && this.pending.type === d.type && this.pending.variant === vr.id;
+          const btn = h('button', { class: `item-btn ${on ? 'on' : ''}` }, c, h('span', {}, vr.name()));
+          this.makeDraggable(btn, () => ({ kind: 'item', type: d.type, variant: vr.id, color: col }));
+          grid.append(btn);
+        });
+        sec.append(grid);
+        body.append(sec);
       });
-      sec.append(grid);
-      body.append(sec);
     });
+    const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    const mark = (cur: string) => nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.getAttribute('data-cat') === cur));
+    let jumping = 0;
+    ITEM_CATS.forEach(cat => nav.append(h('button', { 'data-cat': cat.id, onclick: () => {
+      this.itemCat = cat.id; mark(cat.id);
+      jumping = performance.now() + 700;
+      body.scrollTo({ top: Math.max(0, topOf(sections[cat.id]) - nav.offsetHeight - 6), behavior: 'smooth' });
+    } }, cat.name())));
+    // highlight the category currently in view while scrolling
+    const spy = () => {
+      if (performance.now() < jumping) return;
+      let cur = ITEM_CATS[0].id;
+      for (const cat of ITEM_CATS) if (topOf(sections[cat.id]) - nav.offsetHeight - 24 <= body.scrollTop) cur = cat.id;
+      if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4) cur = ITEM_CATS[ITEM_CATS.length - 1].id;
+      this.itemCat = cur; mark(cur);
+    };
+    body.addEventListener('scroll', spy, { passive: true });
+    requestAnimationFrame(spy);
   }
 
   renderPropsTab(body: HTMLElement) {
@@ -1022,8 +1090,8 @@ export class App {
       const hd = objHandles(sel, toScreen(v, posAt(b, sel, this.step)), R, v);
       const near = (p: Pt, r = 14) => dist(p, sp) <= r;
       if (near(hd.del)) return { type: 'h-del', id: sel.id };
-      if (sel.kind === 'item' && near(hd.rotate)) return { type: 'h-rot', id: sel.id };
-      if (sel.kind === 'item' && near(hd.resize)) return { type: 'h-size', id: sel.id };
+      if (sel.kind === 'item' && !sel.locked && near(hd.rotate)) return { type: 'h-rot', id: sel.id };
+      if (sel.kind === 'item' && !sel.locked && near(hd.resize)) return { type: 'h-size', id: sel.id };
     }
     if (sel && sel.kind === 'line') {
       const idxs = sel.path === 'free' ? [0, sel.pts.length - 1] : sel.pts.map((_, i) => i);
@@ -1082,7 +1150,12 @@ export class App {
         case 'select': {
           const hit = this.hitTest(s);
           if (!hit) { this.select(null); this.drag = null; return; }
-          if (hit.type === 'h-del') { this.selectedId = hit.id; this.deleteSelected(); this.drag = null; return; }
+          if (hit.type === 'h-del') {
+            const ho = this.findObj(hit.id);
+            if (ho?.locked) { this.commit(() => { ho.locked = undefined; }); toast(T('U zhbllokua.', 'Unlocked.')); }
+            else { this.selectedId = hit.id; this.deleteSelected(); }
+            this.drag = null; return;
+          }
           if (hit.type === 'h-rot') { this.drag = { kind: 'rotate', id: hit.id, moved: false }; return; }
           if (hit.type === 'h-size') {
             const o = this.findObj(hit.id) as ItemObj;
@@ -1093,6 +1166,7 @@ export class App {
           if (hit.type === 'handle') { this.drag = { kind: 'handle', id: hit.id, idx: hit.idx, moved: false }; return; }
           if (this.selectedId !== hit.id) this.select(hit.id);
           const o = this.findObj(hit.id)!;
+          if (o.locked) { this.drag = null; return; }
           if (o.kind === 'player' || o.kind === 'item') {
             const p = posAt(b, o, this.step);
             this.drag = { kind: 'move', id: o.id, off: { x: w.x - p.x, y: w.y - p.y }, moved: false };
@@ -1121,7 +1195,7 @@ export class App {
         case 'eraser': {
           this.drag = { kind: 'erase' };
           const hit = this.hitTest(s);
-          if (hit?.type === 'obj') { this.history.pushStr(this.preDrag); this.preDrag = ''; this.removeObj(hit.id); this.changed(); }
+          if (hit?.type === 'obj' && !this.findObj(hit.id)?.locked) { this.history.pushStr(this.preDrag); this.preDrag = ''; this.removeObj(hit.id); this.changed(); }
           break;
         }
       }
@@ -1178,7 +1252,7 @@ export class App {
         this.requestDraw();
       } else if (d.kind === 'erase') {
         const hit = this.hitTest(s);
-        if (hit?.type === 'obj') {
+        if (hit?.type === 'obj' && !this.findObj(hit.id)?.locked) {
           if (this.preDrag) { this.history.pushStr(this.preDrag); this.preDrag = ''; }
           this.removeObj(hit.id); this.changed(false);
         }

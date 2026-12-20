@@ -1,6 +1,6 @@
 import type { Board, DrawObj, ItemObj, LineObj, MovableObj, PlayerObj, Project, Pt, Settings, ShapeObj, TextObj } from './types';
 import { drawItemShape, itemBox, isPersonItem, personLetter } from './items';
-import { fieldDims, makeView, samplePath, toScreen, type View, polyLength, dist } from './geometry';
+import { fieldDims, makeView, samplePath, toScreen, type View, polyLength, dist, voronoiCells, connectorPairs } from './geometry';
 import { posAt, posBetween } from './store';
 
 export interface RenderOpts {
@@ -40,7 +40,7 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
   // current positions
   const positions = new Map<string, Pt>();
   for (const ob of b.objects) {
-    positions.set(ob.id, o.anim ? posBetween(b, ob, o.anim.k, o.anim.t) : posAt(b, ob, o.step));
+    positions.set(ob.id, o.anim ? posBetween(b, ob, o.anim.k, o.anim.t, o.settings.easing) : posAt(b, ob, o.step));
   }
 
   const stepNow = o.anim ? o.anim.k : o.step;
@@ -48,6 +48,8 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
 
   // zones first
   for (const d of b.drawings) if (d.kind === 'shape' && visible(d)) drawShape(ctx, v, d, R, d.id === o.selectedId);
+
+  drawEffects(ctx, v, o, positions, R);
 
   // trails during playback
   if (o.anim || (o.mode !== 'edit' && b.type === 'animated')) drawTrails(ctx, v, o, R);
@@ -98,6 +100,8 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
       if (best) owner.add(best.id);
     }
   }
+  const hl = new Set(b.effects?.highlights || []);
+  for (const ob of b.objects) if (hl.has(ob.id)) drawSpotlight(ctx, toScreen(v, positions.get(ob.id)!), R);
   for (const p of players) drawMovable(ctx, v, o, p, positions.get(p.id)!, R, owner.has(p.id));
   for (const it of items) if (isPersonItem(it.type)) drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
   for (const it of balls) drawMovable(ctx, v, o, it, positions.get(it.id)!, R);
@@ -258,6 +262,56 @@ function drawWatermark(ctx: CanvasRenderingContext2D, v: View, s: Settings, R: n
   ctx.restore();
 }
 
+// ---------------- effects ----------------
+function drawEffects(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, positions: Map<string, Pt>, R: number) {
+  const fx = o.board.effects;
+  if (!fx) return;
+  const d = fieldDims(o.board.field.size);
+  const players = o.board.objects.filter(x => x.kind === 'player') as PlayerObj[];
+  if (fx.voronoi && players.length > 1) {
+    const pts = players.map(p => positions.get(p.id)!);
+    const cells = voronoiCells(pts, { x: 0, y: 0, w: d.L, h: d.W });
+    ctx.save();
+    cells.forEach((cell, i) => {
+      if (cell.length < 3) return;
+      const col = playerKit(o.project, players[i]).shirt;
+      ctx.beginPath();
+      cell.forEach((p, k) => { const s = toScreen(v, p); k ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
+      ctx.closePath();
+      ctx.fillStyle = hexA(col.startsWith('#') ? col : '#888888', 0.22); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+    });
+    ctx.restore();
+  }
+  if (fx.connectors !== 'none') {
+    for (const team of ['home', 'away'] as const) {
+      if (fx.connectors !== 'both' && fx.connectors !== team) continue;
+      const ps = players.filter(p => p.team === team && !p.gk);
+      if (ps.length < 2) continue;
+      const pts = ps.map(p => positions.get(p.id)!);
+      const col = o.project.teams[team].primary;
+      ctx.save();
+      ctx.strokeStyle = hexA(col.startsWith('#') ? col : '#ffffff', 0.85); ctx.lineWidth = Math.max(2, R * 0.16);
+      ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 3;
+      for (const [i, j] of connectorPairs(pts)) {
+        const a = toScreen(v, pts[i]), c = toScreen(v, pts[j]);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+}
+
+function drawSpotlight(ctx: CanvasRenderingContext2D, p: Pt, R: number) {
+  ctx.save();
+  const g = ctx.createRadialGradient(p.x, p.y, R * 0.4, p.x, p.y, R * 2.6);
+  g.addColorStop(0, 'rgba(255,255,220,0.75)'); g.addColorStop(0.5, 'rgba(255,255,200,0.3)'); g.addColorStop(1, 'rgba(255,255,200,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, R * 2.6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([R * 0.3, R * 0.2]);
+  ctx.beginPath(); ctx.arc(p.x, p.y, R * 1.7, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
 // ---------------- trails ----------------
 function drawTrails(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, R: number) {
   const b = o.board;
@@ -272,7 +326,7 @@ function drawTrails(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, R: nu
       const last = o.anim && k === o.anim.k ? o.anim.t : 1;
       for (let i = 0; i <= 16; i++) {
         const tt = (i / 16) * last;
-        pts.push(posBetween(b, ob, k, tt));
+        pts.push(posBetween(b, ob, k, tt, o.settings.easing));
       }
     }
     if (pts.length < 2 || polyLength(pts) < 0.3) continue;
@@ -317,6 +371,15 @@ export function objHandles(o: MovableObj, sp: Pt, R: number, v: View): Handles {
 
 function drawHandles(ctx: CanvasRenderingContext2D, o: MovableObj, hd: Handles) {
   ctx.save();
+  if (o.locked) {
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); hd.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.stroke();
+    const c = hd.del; ctx.setLineDash([]);
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(c.x, c.y, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0b1220'; ctx.fillRect(c.x - 4, c.y - 1, 8, 6);
+    ctx.strokeStyle = '#0b1220'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(c.x, c.y - 1.5, 2.8, Math.PI, 0); ctx.stroke();
+    ctx.restore(); return;
+  }
   ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
   ctx.beginPath(); hd.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.stroke();
   ctx.setLineDash([]);
@@ -592,8 +655,10 @@ function drawShape(ctx: CanvasRenderingContext2D, v: View, s: ShapeObj, _R: numb
 export function textFont(t: TextObj, R: number) { return `700 ${Math.max(10, t.size * R / 11)}px "Segoe UI", Roboto, sans-serif`; }
 
 function drawText(ctx: CanvasRenderingContext2D, v: View, t: TextObj, R: number, sel: boolean) {
-  const p = toScreen(v, t);
+  const p0 = toScreen(v, t);
   ctx.save();
+  ctx.translate(p0.x, p0.y); if (t.rot) ctx.rotate(t.rot * Math.PI / 180);
+  const p = { x: 0, y: 0 };
   ctx.font = textFont(t, R);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const lines = t.text.split('\n');

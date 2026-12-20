@@ -7,9 +7,11 @@ import { uid, todayISO, addDays } from './util';
 export { uid };
 
 export const defaultField = (): FieldCfg => ({
-  lines: 'full', size: '11', view: 'full', vertical: false, goals: true,
+  lines: 'full', size: '11', view: 'full', vertical: false, autoOrient: true, goals: true,
   grass: 'stripes', color1: '#3f9b4a', color2: '#378a42', lineColor: '#f4f7f2',
 });
+
+export const defaultEffects = () => ({ connectors: 'none' as const, voronoi: false, highlights: [] as string[] });
 
 export const emptyNotes = (): Notes => ({
   title: '', description: '', objectives: '', duration: '', players: '', equipment: '', coaching: '',
@@ -58,6 +60,7 @@ export const defaultSettings = (): Settings => ({
   possession: true, nameOnTop: false, showNames: true, watermark: true, tokenScale: 1,
   clubName: '', imageHeight: 1536, videoHeight: 1080, videoFps: 30,
   imageFormat: 'png', videoFormat: 'mp4', docFormat: 'pdf', penOnly: false, show3dNumbers: true,
+  show3dNames: false, scale3d: 1.3, body3d: 'man', animateGK: true, skinMix: true, quality3d: 'high',
 });
 
 // ---------- persistence ----------
@@ -150,11 +153,27 @@ export function posAt(b: Board, o: MovableObj, step: number): FramePos {
   return { x: o.x, y: o.y };
 }
 
-/** Position of an object during transition from step k to k+1 at eased fraction t. */
-export function posBetween(b: Board, o: MovableObj, k: number, t: number): Pt {
+/** Realistic per-object timing: players accelerate/decelerate, a passed ball leaves fast and slows down. */
+export function objEase(b: Board, o: MovableObj, k: number, t: number, mode: 'smooth' | 'linear' = 'smooth'): number {
+  t = Math.max(0, Math.min(1, t));
+  if (mode === 'linear') return t;
+  const next = b.frames[k + 1]?.[o.id];
+  const via = next?.via ? (b.drawings.find(d => d.id === next.via) as LineObj | undefined) : undefined;
+  const isBall = o.kind === 'item' && o.type === 'ball';
+  if (isBall && via && (via.style === 'pass' || via.style === 'double')) {
+    // short wait for the kick, then a fast ball that decelerates
+    const s = Math.max(0, (t - 0.08) / 0.92);
+    return 1 - Math.pow(1 - s, 2.2);
+  }
+  return 0.5 - 0.5 * Math.cos(Math.PI * t);
+}
+
+/** Position of an object during transition from step k to k+1 at (linear) time fraction t. */
+export function posBetween(b: Board, o: MovableObj, k: number, tRaw: number, mode: 'smooth' | 'linear' = 'smooth'): Pt {
   const a = posAt(b, o, k);
   const next = b.frames[k + 1]?.[o.id];
   if (!next) return { x: a.x, y: a.y };
+  const t = objEase(b, o, k, tRaw, mode);
   if (next.via) {
     const l = b.drawings.find(d => d.id === next.via) as LineObj | undefined;
     if (l) {

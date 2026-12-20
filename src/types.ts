@@ -44,24 +44,25 @@ export interface Pt { x: number; y: number; }
 export interface PlayerObj {
   id: string; kind: 'player'; team: TeamId; num: number; name?: string; gk?: boolean;
   color?: string; // shirt override on the board
+  locked?: boolean;
   x: number; y: number;
 }
 export interface ItemObj {
   id: string; kind: 'item'; type: ItemType; variant: string; x: number; y: number;
-  rot: number; color: string; scale: number; flipX?: boolean; flipY?: boolean;
+  rot: number; color: string; scale: number; flipX?: boolean; flipY?: boolean; locked?: boolean;
 }
 export type MovableObj = PlayerObj | ItemObj;
 
 export interface LineObj {
   id: string; kind: 'line'; style: LineStyle; path: PathMode; pts: Pt[];
-  color: string; width: number; step: number;
+  color: string; width: number; step: number; locked?: boolean;
 }
 export interface ShapeObj {
   id: string; kind: 'shape'; shape: 'rect' | 'ellipse'; x1: number; y1: number; x2: number; y2: number;
-  color: string; fill: boolean; dashed: boolean; step: number;
+  color: string; fill: boolean; dashed: boolean; step: number; locked?: boolean;
 }
 export interface TextObj {
-  id: string; kind: 'text'; x: number; y: number; text: string; color: string; size: number; bg: boolean; step: number;
+  id: string; kind: 'text'; x: number; y: number; text: string; color: string; size: number; bg: boolean; step: number; rot?: number; locked?: boolean;
 }
 export type DrawObj = LineObj | ShapeObj | TextObj;
 export type AnyObj = MovableObj | DrawObj;
@@ -96,7 +97,14 @@ export interface Notes {
   coaching: string;
 }
 
+export interface Effects {
+  connectors: 'none' | 'home' | 'away' | 'both';
+  voronoi: boolean;
+  highlights: string[]; // player / item ids with a spotlight
+}
+
 export interface Board {
+  effects?: Effects;
   id: string;
   name: string;
   type: 'static' | 'animated';
@@ -202,6 +210,12 @@ export interface Settings {
   docFormat: 'pdf' | 'docx';
   penOnly: boolean; // ignore finger touches while drawing with a stylus
   show3dNumbers: boolean;
+  show3dNames: boolean;
+  scale3d: number;
+  body3d: 'man' | 'woman' | 'kid';
+  animateGK: boolean;
+  skinMix: boolean;
+  quality3d: 'low' | 'high';
 }
 
 export type Tool =
