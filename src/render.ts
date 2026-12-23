@@ -44,7 +44,12 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
   }
 
   const stepNow = o.anim ? o.anim.k : o.step;
-  const visible = (d: DrawObj) => b.type !== 'animated' || d.step < 0 || d.step === stepNow;
+  // during playback the movement arrows are hidden for a clean, match-like animation (setting)
+  const hideMoves = b.type === 'animated' && !o.settings.showMoveLines && (!!o.anim || o.mode === 'play');
+  const visible = (d: DrawObj) => {
+    if (hideMoves && d.kind === 'line' && d.step >= 0) return false;
+    return b.type !== 'animated' || d.step < 0 || d.step === stepNow;
+  };
 
   // zones first
   for (const d of b.drawings) if (d.kind === 'shape' && visible(d)) drawShape(ctx, v, d, R, d.id === o.selectedId);

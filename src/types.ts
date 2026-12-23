@@ -37,7 +37,8 @@ export type PathMode = 'straight' | 'curve' | 'free';
 
 export type ItemType =
   | 'ball' | 'cone' | 'marker' | 'pole' | 'hurdle' | 'goal' | 'ladder' | 'ring'
-  | 'mannequin' | 'rebounder' | 'ballbag' | 'stick' | 'coach' | 'neutral' | 'referee';
+  | 'mannequin' | 'rebounder' | 'ballbag' | 'stick' | 'coach' | 'neutral' | 'referee'
+  | 'gate' | 'fitness' | 'org';
 
 export interface Pt { x: number; y: number; }
 
@@ -195,6 +196,8 @@ export interface Settings {
   showAwayPath: boolean;
   showBallPath: boolean;
   ballPathDashed: boolean;
+  showMoveLines: boolean;
+  settingsRev?: number;
   possession: boolean;
   nameOnTop: boolean;
   showNames: boolean;

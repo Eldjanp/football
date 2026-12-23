@@ -2,6 +2,21 @@
 
 Tabelë taktike profesionale për trajnerët e futbollit, për **Windows** dhe **Android** nga i njëjti kod.
 
+## Versioni 0.4
+
+- **Pajisjet pa sfond jeshil** dhe **20 pajisje të reja**:
+  - kon i madh, vijë gome, kryq, mini-pengesë 15 cm
+  - portëza me shtylla, me kone dhe me hark
+  - porta 5x2 m dhe futsalli
+  - mur pasimesh, rebounder i rrumbullakët
+  - **Fitnes:** parashutë, elastik, sajë, kuti kërcimi, jastëk ekuilibri, litar
+  - **Organizimi:** bibs, stol, tabelë trajneri, ujë, shirit kufizues, çantë mjekësore
+- **Lëvizje reale:**
+  - Gjatë animacionit nuk dalin më vijat/shigjetat dhe gjurmët. Mund t'i ndezësh përsëri te Efektet ose Cilësimet.
+  - Lojtarët ecin në kurba të buta, pa zigzag. Nisen me përshpejtim, vazhdojnë pa ndalur mes hapave dhe ngadalësojnë kur ndalojnë.
+- **Lojtarë 3D më realë:** trup me përmasa të vërteta, këmbë dhe krahë pa nyje të dukshme, këpucë futbolli, fytyrë, flokë të ndryshëm. Lëvizje vrapimi me rrotullim të trupit. Lojtarët që qëndrojnë shohin topin, dhe portieri është në gatishmëri. Kamera 3D fokusohet te zona e ushtrimit.
+- **Android:** rrëshqitja e gishtit bën scroll te Pajisjet dhe Ekipet. Për të kapur një pajisje ose lojtar, mbaje gishtin pak (rreth 0,3 sekonda), pastaj tërhiqe në fushë. Me një prekje të shkurtër e zgjedh, pastaj prek fushën.
+
 ## Versioni 0.3
 
 - **Panel më i gjerë:** fusha ka më pak bar jashtë vijave, dhe hapësira e fituar i shkon panelit të mjeteve dhe ekipeve.
@@ -75,7 +90,7 @@ npm run android:apk  # .apk (kërkon Android SDK + JDK 21)
 Çdo `push` në `main` ndërton në **Actions** instaluesin për Windows dhe APK-në për Android. Për një version me faqe shkarkimi:
 
 ```bash
-git tag v0.3.0 && git push origin v0.3.0
+git tag v0.4.0 && git push origin v0.4.0
 ```
 
 Kjo krijon një **Release** me `.exe` dhe `.apk`.

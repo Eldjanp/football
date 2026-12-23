@@ -903,15 +903,19 @@ export class App {
     });
     const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
     const mark = (cur: string) => nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.getAttribute('data-cat') === cur));
-    let jumping = 0;
+    let jumping = 0, jumpTop = 0;
     ITEM_CATS.forEach(cat => nav.append(h('button', { 'data-cat': cat.id, onclick: () => {
       this.itemCat = cat.id; mark(cat.id);
-      jumping = performance.now() + 700;
-      body.scrollTo({ top: Math.max(0, topOf(sections[cat.id]) - nav.offsetHeight - 6), behavior: 'smooth' });
+      jumpTop = Math.max(0, Math.min(body.scrollHeight - body.clientHeight, topOf(sections[cat.id]) - nav.offsetHeight - 6));
+      jumping = performance.now() + 2000;
+      body.scrollTo({ top: jumpTop, behavior: 'smooth' });
     } }, cat.name())));
     // highlight the category currently in view while scrolling
     const spy = () => {
-      if (performance.now() < jumping) return;
+      if (jumping) {
+        if (Math.abs(body.scrollTop - jumpTop) > 3 && performance.now() < jumping) return;
+        jumping = 0; return; // arrived: keep the chip the user picked
+      }
       let cur = ITEM_CATS[0].id;
       for (const cat of ITEM_CATS) if (topOf(sections[cat.id]) - nav.offsetHeight - 24 <= body.scrollTop) cur = cat.id;
       if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4) cur = ITEM_CATS[ITEM_CATS.length - 1].id;
@@ -1031,38 +1035,71 @@ export class App {
   }
 
   // ---------------- drag from palette ----------------
+  /**
+   * Palette buttons (players / equipment).
+   * Mouse: drag to the pitch, or click to pick and then click on the pitch.
+   * Touch / pen: swipe scrolls the list; a long press (~0.3 s) grabs the object for dragging; a quick tap picks it.
+   */
   makeDraggable(el: HTMLElement, getPending: () => Pending) {
+    let dragging = false;
+    el.addEventListener('contextmenu', e => e.preventDefault());
+    // while dragging on touch, stop the list from scrolling
+    el.addEventListener('touchmove', e => { if (dragging) e.preventDefault(); }, { passive: false });
     el.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.button !== 0) return;
+      const touch = e.pointerType !== 'mouse';
       const sx = e.clientX, sy = e.clientY;
+      let lx = sx, ly = sy;
       let ghost: HTMLElement | null = null;
+      let cancelled = false;
+      let timer = 0;
+      const startDrag = (x: number, y: number) => {
+        const pd = getPending();
+        if (!pd) { cleanup(); return; }
+        this.pending = pd;
+        dragging = true;
+        ghost = el.cloneNode(true) as HTMLElement;
+        const srcC = el.querySelector('canvas');
+        const dstC = ghost.querySelector('canvas');
+        if (srcC && dstC) { dstC.width = srcC.width; dstC.height = srcC.height; dstC.getContext('2d')!.drawImage(srcC, 0, 0); }
+        ghost.classList.add('drag-ghost');
+        if (touch) ghost.classList.add('touch');
+        ghost.style.left = x + 'px'; ghost.style.top = y + 'px';
+        document.body.append(ghost);
+        el.classList.add('grabbed');
+        try { navigator.vibrate?.(18); } catch { /* not supported */ }
+        this.closeSheet();
+      };
+      if (touch) {
+        el.classList.add('pressing');
+        timer = window.setTimeout(() => { timer = 0; el.classList.remove('pressing'); if (!cancelled) startDrag(lx, ly); }, 320);
+      }
       const move = (ev: PointerEvent) => {
-        if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 10) {
-          const pd = getPending();
-          if (!pd) { cleanup(); return; }
-          this.pending = pd;
-          ghost = el.cloneNode(true) as HTMLElement;
-          const srcC = el.querySelector('canvas');
-          const dstC = ghost.querySelector('canvas');
-          if (srcC && dstC) { dstC.width = srcC.width; dstC.height = srcC.height; dstC.getContext('2d')!.drawImage(srcC, 0, 0); }
-          ghost.classList.add('drag-ghost');
-          document.body.append(ghost);
-          this.closeSheet();
+        lx = ev.clientX; ly = ev.clientY;
+        const moved = Math.hypot(ev.clientX - sx, ev.clientY - sy);
+        if (!ghost) {
+          if (touch) {
+            // finger moved before the long press: it is a scroll, not a grab
+            if (moved > 9) { cancelled = true; cleanup(); }
+            return;
+          }
+          if (moved > 10) startDrag(ev.clientX, ev.clientY);
         }
         if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
       };
       const up = (ev: PointerEvent) => {
+        const wasCancel = ev.type === 'pointercancel';
         cleanup();
         if (ghost) {
           ghost.remove();
           const r = this.canvas.getBoundingClientRect();
-          if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && this.vw) {
+          if (!wasCancel && ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && this.vw) {
             const w = toWorld(this.vw, { x: ev.clientX - r.left, y: ev.clientY - r.top });
             this.placeAt(w);
           }
           this.pending = null;
           this.renderHint(); this.renderSide();
-        } else {
+        } else if (!wasCancel && !cancelled) {
           const pd = getPending();
           if (pd) {
             const same = JSON.stringify(pd) === JSON.stringify(this.pending);
@@ -1073,7 +1110,12 @@ export class App {
           }
         }
       };
-      const cleanup = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+      const cleanup = () => {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        dragging = false;
+        el.classList.remove('pressing', 'grabbed');
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);

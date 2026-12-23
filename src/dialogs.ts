@@ -275,7 +275,7 @@ export function openShareDialog(app: App) {
 export function openSettingsDialog(app: App) {
   const s = app.settings;
   const body = h('div', { class: 'settings-dlg' });
-  const chk = (label: string, key: 'showHomePath' | 'showAwayPath' | 'showBallPath' | 'ballPathDashed' | 'possession' | 'nameOnTop' | 'showNames' | 'watermark' | 'penOnly' | 'show3dNumbers') => {
+  const chk = (label: string, key: 'showHomePath' | 'showAwayPath' | 'showBallPath' | 'ballPathDashed' | 'possession' | 'nameOnTop' | 'showNames' | 'watermark' | 'penOnly' | 'show3dNumbers' | 'showMoveLines') => {
     const c = h('input', { type: 'checkbox', checked: s[key] }) as HTMLInputElement;
     c.onchange = () => { s[key] = c.checked; app.saveSettings(); app.requestDraw(); };
     return h('label', { class: 'check' }, c, label);
@@ -320,6 +320,7 @@ export function openSettingsDialog(app: App) {
         chk(T('Gjurma e lojtarëve kundërshtarë', 'Away players trail'), 'showAwayPath'),
         chk(T('Gjurma e topit', 'Ball trail'), 'showBallPath'),
         chk(T('Gjurma e topit me vijë të ndërprerë', 'Ball trail dashed'), 'ballPathDashed'),
+        chk(T('Shfaq shigjetat e lëvizjes gjatë animacionit dhe në 3D', 'Show movement arrows during playback and in 3D'), 'showMoveLines'),
         chk(T('Shëno posedimin e topit', 'Highlight ball possession'), 'possession'),
         h('h4', {}, '3D'),
         chk(T('Numrat mbi lojtarët në 3D', 'Numbers above players in 3D'), 'show3dNumbers'),
@@ -488,6 +489,8 @@ export function openEffectsDialog(app: App) {
         seg([{ id: 'home', label: app.project.teams.home.name }, { id: 'away', label: app.project.teams.away.name }, { id: 'both', label: T('Të dy', 'Both') }], (fx.connectors === 'none' ? 'home' : fx.connectors) as any, v => { app.commit(() => { fx.connectors = v as any; }); draw(); }, 'wrap')),
       card('trail', T('Gjurma', 'Trail'), T('Vija e lëvizjes së lojtarëve dhe topit gjatë animacionit.', 'Path of players and ball during the animation.'), trailOn,
         () => { const v = !trailOn; s.showHomePath = s.showAwayPath = s.showBallPath = v; app.saveSettings(); }),
+      card('trail', T('Shigjetat e lëvizjes', 'Movement arrows'), T('Shfaq shigjetat e vizatuara edhe gjatë animacionit dhe në 3D. Fikur = lëvizje e pastër si në ndeshje.', 'Show the drawn arrows during playback and in 3D too. Off = clean, match-like movement.'), !!s.showMoveLines,
+        () => { s.showMoveLines = !s.showMoveLines; app.saveSettings(); }),
       card('spot', T('Theksimet', 'Highlights'), T('Prozhektor nën lojtarët kyç. Zgjidh lojtarin dhe shtyp "Thekso".', 'Spotlight under key players. Select a player and press "Highlight".'), fx.highlights.length > 0,
         () => { fx.highlights = fx.highlights.length ? [] : b.objects.filter(o => o.kind === 'player' && o.team === 'home' && !o.gk).slice(0, 3).map(o => o.id); },
         h('small', {}, `${fx.highlights.length} ${T('të theksuar', 'highlighted')}`)),

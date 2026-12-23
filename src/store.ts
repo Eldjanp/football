@@ -56,7 +56,7 @@ export function newProject(): Project {
 
 export const defaultSettings = (): Settings => ({
   lang: 'sq', theme: 'dark', easing: 'smooth', stepDuration: 2,
-  showHomePath: true, showAwayPath: true, showBallPath: true, ballPathDashed: true,
+  showHomePath: false, showAwayPath: false, showBallPath: false, ballPathDashed: true, showMoveLines: false, settingsRev: 4,
   possession: true, nameOnTop: false, showNames: true, watermark: true, tokenScale: 1,
   clubName: '', imageHeight: 1536, videoHeight: 1080, videoFps: 30,
   imageFormat: 'png', videoFormat: 'mp4', docFormat: 'pdf', penOnly: false, show3dNumbers: true,
@@ -69,7 +69,14 @@ const LS_SETTINGS = 'ft.settings';
 const LS_LIBRARY = 'ft.library';
 
 export function loadSettings(): Settings {
-  try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}') }; }
+  try {
+    const st: Settings = { ...defaultSettings(), ...JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}') };
+    if ((st.settingsRev || 0) < 4) {
+      // v0.4: clean, match-like playback (no trails / arrows while the animation runs)
+      st.showHomePath = st.showAwayPath = st.showBallPath = false; st.showMoveLines = false; st.settingsRev = 4;
+    }
+    return st;
+  }
   catch { return defaultSettings(); }
 }
 export function saveSettings(s: Settings) { try { localStorage.setItem(LS_SETTINGS, JSON.stringify(s)); } catch { /* full */ } }
@@ -153,7 +160,21 @@ export function posAt(b: Board, o: MovableObj, step: number): FramePos {
   return { x: o.x, y: o.y };
 }
 
-/** Realistic per-object timing: players accelerate/decelerate, a passed ball leaves fast and slows down. */
+/** Does the object change position during transition k (step k -> k+1)? */
+function movesIn(b: Board, o: MovableObj, k: number): boolean {
+  if (k < 0 || k >= b.frames.length - 1) return false;
+  const n = b.frames[k + 1]?.[o.id];
+  if (!n) return false;
+  const a = posAt(b, o, k);
+  return Math.hypot(n.x - a.x, n.y - a.y) > 0.05;
+}
+
+/**
+ * Realistic per-object timing.
+ * - A passed / shot ball leaves the foot fast and slows down.
+ * - Players accelerate from a standstill and decelerate before stopping, but keep running
+ *   (no stop) when they also move in the previous / next step.
+ */
 export function objEase(b: Board, o: MovableObj, k: number, t: number, mode: 'smooth' | 'linear' = 'smooth'): number {
   t = Math.max(0, Math.min(1, t));
   if (mode === 'linear') return t;
@@ -165,7 +186,21 @@ export function objEase(b: Board, o: MovableObj, k: number, t: number, mode: 'sm
     const s = Math.max(0, (t - 0.08) / 0.92);
     return 1 - Math.pow(1 - s, 2.2);
   }
-  return 0.5 - 0.5 * Math.cos(Math.PI * t);
+  const fromRest = !movesIn(b, o, k - 1), toRest = !movesIn(b, o, k + 1);
+  if (fromRest && toRest) {
+    // accelerate (~30 % of the time), cruise, decelerate (~30 %) – smootherstep shape
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  }
+  if (fromRest) return 1 - Math.cos(t * Math.PI / 2) // ease-in, ends at running speed
+  if (toRest) return Math.sin(t * Math.PI / 2); // keeps running in, slows to a stop
+  return t; // running through
+}
+
+/** Catmull-Rom (centripetal-like) point for 4 control points. */
+function catmull(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: number): Pt {
+  const t2 = t * t, t3 = t2 * t;
+  const f = (a: number, b: number, c: number, d: number) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+  return { x: f(p0.x, p1.x, p2.x, p3.x), y: f(p0.y, p1.y, p2.y, p3.y) };
 }
 
 /** Position of an object during transition from step k to k+1 at (linear) time fraction t. */
@@ -185,7 +220,14 @@ export function posBetween(b: Board, o: MovableObj, k: number, tRaw: number, mod
       return { x: p.x + dxs * (1 - t) + dxe * t, y: p.y + dys * (1 - t) + dye * t };
     }
   }
-  return { x: a.x + (next.x - a.x) * t, y: a.y + (next.y - a.y) * t };
+  if (mode === 'linear') return { x: a.x + (next.x - a.x) * t, y: a.y + (next.y - a.y) * t };
+  // smooth curved run through the neighbouring steps (no sharp zig-zag corners)
+  const prev = movesIn(b, o, k - 1) ? posAt(b, o, k - 1) : null;
+  const after = movesIn(b, o, k + 1) ? posAt(b, o, k + 2) : null;
+  if (!prev && !after) return { x: a.x + (next.x - a.x) * t, y: a.y + (next.y - a.y) * t };
+  const p0 = prev ? { x: a.x + (prev.x - a.x) * 0.6, y: a.y + (prev.y - a.y) * 0.6 } : { x: 2 * a.x - next.x, y: 2 * a.y - next.y };
+  const p3 = after ? { x: next.x + (after.x - next.x) * 0.6, y: next.y + (after.y - next.y) * 0.6 } : { x: 2 * next.x - a.x, y: 2 * next.y - a.y };
+  return catmull(p0, a, next, p3, t);
 }
 
 export function setPos(b: Board, o: MovableObj, step: number, x: number, y: number) {

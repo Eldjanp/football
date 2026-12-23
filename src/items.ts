@@ -14,6 +14,8 @@ export const ITEM_CATS: { id: string; name: () => string }[] = [
   { id: 'hurdles', name: () => T('Pengesa', 'Hurdles') },
   { id: 'goals', name: () => T('Porta', 'Goals') },
   { id: 'training', name: () => T('Stërvitje', 'Training') },
+  { id: 'fitness', name: () => T('Fitnes & shpejtësi', 'Fitness & speed') },
+  { id: 'org', name: () => T('Organizimi', 'Organisation') },
   { id: 'people', name: () => T('Persona', 'People') },
 ];
 
@@ -28,11 +30,12 @@ export const ITEM_DEFS: ItemDef[] = [
   ] },
   { type: 'cone', cat: 'cones', name: () => T('Kon', 'Cone'), colors: true, variants: [
     v('tall', 'Kon i lartë', 'Tall cone', '#ff7a1a'), v('small', 'Kon i vogël', 'Small cone', '#ff7a1a'),
-    v('hat', 'Kon kapelë', 'Hat cone', '#facc15'),
+    v('hat', 'Kon kapelë', 'Hat cone', '#facc15'), v('giant', 'Kon i madh 50 cm', 'Big cone 50 cm', '#ff7a1a'),
   ] },
   { type: 'marker', cat: 'cones', name: () => T('Marker', 'Marker'), colors: true, variants: [
     v('disc', 'Disk', 'Disc', '#facc15'), v('pyramid', 'Piramidë', 'Pyramid', '#ef4444'),
     v('dome', 'Kupolë', 'Dome', '#22c55e'), v('flat', 'Pikë e sheshtë', 'Flat spot', '#2563eb'),
+    v('line', 'Vijë gome', 'Rubber line', '#f8fafc'), v('cross', 'Kryq', 'Cross marker', '#ef4444'),
   ] },
   { type: 'pole', cat: 'poles', name: () => T('Shtyllë', 'Pole'), colors: true, variants: [
     v('flag', 'Shtyllë me flamur', 'Flag pole', '#ef4444'), v('slalom', 'Shtyllë slalomi', 'Slalom pole', '#facc15'),
@@ -41,10 +44,16 @@ export const ITEM_DEFS: ItemDef[] = [
   { type: 'hurdle', cat: 'hurdles', name: () => T('Pengesë', 'Hurdle'), colors: true, variants: [
     v('low', 'E ulët', 'Low', '#ef4444'), v('mid', 'Mesatare', 'Medium', '#facc15'),
     v('high', 'E lartë', 'High', '#2563eb'), v('arc', 'Hark shpejtësie', 'Speed arc', '#ff7a1a'),
+    v('mini', 'Mini 15 cm', 'Mini 15 cm', '#22c55e'),
+  ] },
+  { type: 'gate', cat: 'poles', name: () => T('Portëz', 'Gate'), colors: true, variants: [
+    v('poles', 'Portëz me shtylla', 'Pole gate', '#facc15'), v('cones', 'Portëz me kone', 'Cone gate', '#ff7a1a'),
+    v('arch', 'Hark me shirit', 'Arch gate', '#ef4444'),
   ] },
   { type: 'goal', cat: 'goals', name: () => T('Portë', 'Goal'), colors: true, variants: [
     v('full', 'Portë e madhe', 'Full-size goal', '#ffffff'), v('mini', 'Portë e vogël', 'Mini goal', '#ffffff'),
     v('popup', 'Portë pop-up', 'Pop-up goal', '#ff7a1a'), v('target', 'Portë me shenja', 'Target goal', '#ffffff'),
+    v('medium', 'Portë 5x2 m', 'Goal 5x2 m', '#ffffff'), v('futsal', 'Portë futsalli 3x2 m', 'Futsal goal 3x2 m', '#ffffff'),
   ] },
   { type: 'ladder', cat: 'training', name: () => T('Shkallë', 'Ladder'), colors: true, variants: [
     v('long', 'Shkallë 4 m', 'Ladder 4 m', '#facc15'), v('short', 'Shkallë 2 m', 'Ladder 2 m', '#ff7a1a'),
@@ -60,7 +69,18 @@ export const ITEM_DEFS: ItemDef[] = [
     v('stick', 'Shkop agiliteti', 'Agility stick', '#facc15'),
   ] },
   { type: 'rebounder', cat: 'training', name: () => T('Rebounder', 'Rebounder'), colors: true, variants: [
-    v('rebounder', 'Rebounder', 'Rebounder', '#2563eb'),
+    v('rebounder', 'Rebounder', 'Rebounder', '#2563eb'), v('wall', 'Mur pasimesh', 'Passing wall', '#facc15'),
+    v('round', 'Rebounder i rrumbullakët', 'Round rebounder', '#ef4444'),
+  ] },
+  { type: 'fitness', cat: 'fitness', name: () => T('Fitnes & shpejtësi', 'Fitness & speed'), colors: true, variants: [
+    v('parachute', 'Parashutë shpejtësie', 'Speed parachute', '#ef4444'), v('band', 'Elastik rezistence', 'Resistance band', '#22c55e'),
+    v('sled', 'Sajë tërheqjeje', 'Speed sled', '#1f2937'), v('box', 'Kuti kërcimi', 'Plyo box', '#2563eb'),
+    v('balance', 'Jastëk ekuilibri', 'Balance pad', '#8b5cf6'), v('rope', 'Litar kërcimi', 'Jump rope', '#ff7a1a'),
+  ] },
+  { type: 'org', cat: 'org', name: () => T('Organizimi', 'Organisation'), colors: true, variants: [
+    v('bibs', 'Bibs (fanella)', 'Bibs', '#b8f53b'), v('bench', 'Stol', 'Bench', '#2563eb'),
+    v('board', 'Tabelë trajneri', 'Coach board', '#f8fafc'), v('water', 'Ujë (shishe)', 'Water bottles', '#22d3ee'),
+    v('tape', 'Shirit kufizues', 'Boundary tape', '#ef4444'), v('medic', 'Çantë mjekësore', 'Medical bag', '#ef4444'),
   ] },
   { type: 'ballbag', cat: 'balls', name: () => T('Thes topash', 'Ball bag'), colors: false, variants: [
     v('bag', 'Thes topash', 'Ball bag', '#334155'),
@@ -102,19 +122,22 @@ export function itemBox(it: ItemObj, R: number, s: number): { w: number; h: numb
   const k = (it.scale || 1) * (metricItem(it) ? 1 : 1.3);
   switch (it.type) {
     case 'ball': { const r = R * 0.48 * ballK(it.variant) * k; return { w: r * 2, h: r * 2 }; }
-    case 'cone': { const hh = R * (it.variant === 'small' ? 0.85 : it.variant === 'hat' ? 0.75 : 1.25) * k; return { w: hh * 0.9, h: hh }; }
-    case 'marker': { const r = R * 0.6 * k; return it.variant === 'pyramid' || it.variant === 'dome' ? { w: r * 1.8, h: r * 1.3 } : { w: r * 2, h: r * 2 }; }
+    case 'cone': { const hh = R * (it.variant === 'small' ? 0.85 : it.variant === 'hat' ? 0.75 : it.variant === 'giant' ? 1.7 : 1.25) * k; return { w: hh * 0.9, h: hh }; }
+    case 'marker': { const r = R * 0.6 * k; return it.variant === 'line' ? { w: R * 2.6 * k, h: R * 0.32 * k } : it.variant === 'pyramid' || it.variant === 'dome' ? { w: r * 1.8, h: r * 1.3 } : { w: r * 2, h: r * 2 }; }
     case 'pole': return { w: R * (it.variant === 'slalom' ? 0.5 : 1.1) * k, h: R * (it.variant === 'corner' ? 1.8 : 2.3) * k };
-    case 'hurdle': { const hh = R * ({ low: 0.6, mid: 1.0, high: 1.5, arc: 0.9 } as any)[it.variant] * k; return { w: R * 1.8 * k, h: hh }; }
+    case 'hurdle': { const hh = R * ({ low: 0.6, mid: 1.0, high: 1.5, arc: 0.9, mini: 0.4 } as any)[it.variant] * k; return { w: R * (it.variant === 'mini' ? 1.3 : 1.8) * k, h: hh }; }
+    case 'gate': return it.variant === 'cones' ? { w: R * 2.6 * k, h: R * 1.1 * k } : { w: R * 2.4 * k, h: R * 2.0 * k };
+    case 'fitness': { const m: Record<string, [number, number]> = { parachute: [1.9, 1.7], band: [2.4, 0.9], sled: [2.0, 1.2], box: [1.6, 1.3], balance: [1.5, 0.9], rope: [2.2, 1.2] }; const [a, bb] = m[it.variant] || [1.6, 1.2]; return { w: R * a * k, h: R * bb * k }; }
+    case 'org': { const m: Record<string, [number, number]> = { bibs: [1.7, 1.4], bench: [3.2, 1.0], board: [1.7, 1.7], water: [1.7, 1.1], tape: [3.4, 0.35], medic: [1.6, 1.2] }; const [a, bb] = m[it.variant] || [1.6, 1.2]; return { w: R * a * k, h: R * bb * k }; }
     case 'goal': {
-      const [w, d] = ({ full: [7.32, 2], mini: [3, 1.1], popup: [1.8, 1.1], target: [7.32, 2] } as any)[it.variant] || [3, 1.1];
+      const [w, d] = ({ full: [7.32, 2], mini: [3, 1.1], popup: [1.8, 1.1], target: [7.32, 2], medium: [5, 1.5], futsal: [3, 1] } as any)[it.variant] || [3, 1.1];
       return { w: d * k * s, h: w * k * s };
     }
     case 'ladder': return { w: (it.variant === 'short' ? 2 : 4) * k * s, h: Math.max(R * 1.2, 0.7 * s) * k };
     case 'ring': { const r = R * 0.8 * k; return { w: r * 2, h: r * 2 }; }
     case 'mannequin': { const n = it.variant === 'wall5' ? 5 : it.variant === 'wall3' ? 3 : 1; return { w: R * 1.0 * n * k, h: R * 2.1 * k }; }
     case 'stick': return { w: R * 2.4 * k, h: R * 0.35 * k };
-    case 'rebounder': return { w: R * 2.2 * k, h: R * 1.6 * k };
+    case 'rebounder': return it.variant === 'round' ? { w: R * 1.9 * k, h: R * 1.9 * k } : it.variant === 'wall' ? { w: R * 2.8 * k, h: R * 1.3 * k } : { w: R * 2.2 * k, h: R * 1.6 * k };
     case 'ballbag': { const r = R * 0.8 * k; return { w: r * 2, h: r * 2 }; }
     default: return { w: R * 2 * k, h: R * 2 * k };
   }
@@ -179,6 +202,18 @@ export function drawItemShape(ctx: CanvasRenderingContext2D, it: ItemObj, R: num
         const g = ctx.createLinearGradient(-w / 2, 0, w / 2, 0); g.addColorStop(0, light); g.addColorStop(0.5, c); g.addColorStop(1, dark);
         ctx.fillStyle = g; ctx.strokeStyle = outline; ctx.lineWidth = 1.2;
         ctx.beginPath(); ctx.moveTo(-w / 2, h * 0.35); ctx.bezierCurveTo(-w / 2, -h * 0.65, w / 2, -h * 0.65, w / 2, h * 0.35); ctx.quadraticCurveTo(0, h * 0.5, -w / 2, h * 0.35); ctx.closePath(); ctx.fill(); ctx.stroke();
+      } else if (it.variant === 'line') {
+        shadowEllipse(w * 0.03, h * 0.25, w * 0.5, h * 0.55);
+        ctx.fillStyle = c; ctx.strokeStyle = outline; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, h / 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(0,0,0,0.18)'; for (let i = 1; i < 6; i++) ctx.fillRect(-w / 2 + (w * i) / 6 - 0.5, -h / 2, 1, h);
+      } else if (it.variant === 'cross') {
+        const r = w / 2, t = r * 0.36;
+        shadowEllipse(r * 0.15, r * 0.2, r, r * 0.9);
+        ctx.fillStyle = c; ctx.strokeStyle = outline; ctx.lineWidth = 1;
+        ctx.save(); ctx.rotate(Math.PI / 4);
+        ctx.beginPath(); ctx.roundRect(-r, -t / 2, r * 2, t, t / 3); ctx.roundRect(-t / 2, -r, t, r * 2, t / 3); ctx.fill(); ctx.stroke();
+        ctx.restore();
       } else {
         const r = w / 2;
         shadowEllipse(r * 0.15, r * 0.2, r, r);
@@ -291,6 +326,24 @@ export function drawItemShape(ctx: CanvasRenderingContext2D, it: ItemObj, R: num
       break;
     }
     case 'rebounder': {
+      if (it.variant === 'round') {
+        const r = w / 2;
+        shadowEllipse(r * 0.15, r * 0.25, r, r * 0.95);
+        ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.strokeStyle = c; ctx.lineWidth = Math.max(2.5, R * 0.18);
+        ctx.beginPath(); ctx.arc(0, 0, r * 0.82, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 0.8;
+        for (let a = 0; a < Math.PI; a += Math.PI / 6) { ctx.beginPath(); ctx.moveTo(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.8); ctx.lineTo(-Math.cos(a) * r * 0.8, -Math.sin(a) * r * 0.8); ctx.stroke(); }
+        break;
+      }
+      if (it.variant === 'wall') {
+        shadowEllipse(w * 0.05, h * 0.45, w * 0.52, h * 0.2);
+        const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2); g.addColorStop(0, light); g.addColorStop(1, dark);
+        ctx.fillStyle = g; ctx.strokeStyle = outline; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(-w / 2, h / 2); ctx.lineTo(-w / 2 + w * 0.06, -h / 2); ctx.lineTo(w / 2 - w * 0.06, -h / 2); ctx.lineTo(w / 2, h / 2); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(-w * 0.3, -h * 0.08, w * 0.6, h * 0.12);
+        break;
+      }
       shadowEllipse(0, h / 2, w * 0.5, R * 0.12);
       ctx.strokeStyle = '#1f2937'; ctx.lineWidth = Math.max(2, R * 0.1);
       ctx.beginPath(); ctx.moveTo(-w * 0.4, h / 2); ctx.lineTo(-w * 0.3, h * 0.1); ctx.moveTo(w * 0.4, h / 2); ctx.lineTo(w * 0.3, h * 0.1); ctx.stroke();
@@ -299,6 +352,108 @@ export function drawItemShape(ctx: CanvasRenderingContext2D, it: ItemObj, R: num
       ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 0.8;
       for (let x = -w / 2 + w / 8; x < w / 2; x += w / 8) { ctx.beginPath(); ctx.moveTo(x, -h / 2); ctx.lineTo(x, h * 0.25); ctx.stroke(); }
       for (let y = -h / 2 + h / 8; y < h * 0.25; y += h / 8) { ctx.beginPath(); ctx.moveTo(-w / 2, y); ctx.lineTo(w / 2, y); ctx.stroke(); }
+      break;
+    }
+    case 'gate': {
+      if (it.variant === 'cones') {
+        for (const x of [-1, 1]) {
+          const cx = x * (w / 2 - R * 0.35), bw = R * 0.7, top = -h / 2, bot = h / 2;
+          shadowEllipse(cx + bw * 0.1, bot, bw * 0.55, bw * 0.15);
+          const g = ctx.createLinearGradient(cx - bw / 2, 0, cx + bw / 2, 0); g.addColorStop(0, light); g.addColorStop(0.45, c); g.addColorStop(1, dark);
+          ctx.fillStyle = g; ctx.strokeStyle = outline; ctx.lineWidth = 1.1;
+          ctx.beginPath(); ctx.moveTo(cx - bw * 0.05, top); ctx.lineTo(cx + bw * 0.05, top); ctx.lineTo(cx + bw * 0.45, bot); ctx.lineTo(cx - bw * 0.45, bot); ctx.closePath(); ctx.fill(); ctx.stroke();
+        }
+        ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(-w / 2 + R * 0.7, h * 0.35); ctx.lineTo(w / 2 - R * 0.7, h * 0.35); ctx.stroke(); ctx.setLineDash([]);
+        break;
+      }
+      const pw = Math.max(2, R * 0.12);
+      for (const x of [-w / 2 + pw, w / 2 - pw]) {
+        shadowEllipse(x + R * 0.1, h / 2 - 1, R * 0.3, R * 0.1);
+        ctx.fillStyle = '#111'; ctx.beginPath(); ctx.ellipse(x, h / 2 - R * 0.06, R * 0.25, R * 0.08, 0, 0, Math.PI * 2); ctx.fill();
+        const seg = h / 6;
+        for (let i = 0; i < 6; i++) { ctx.fillStyle = i % 2 ? '#ffffff' : c; ctx.fillRect(x - pw / 2, -h / 2 + i * seg, pw, seg - (i === 5 ? R * 0.06 : 0)); }
+      }
+      ctx.strokeStyle = it.variant === 'arch' ? c : 'rgba(255,255,255,0.9)'; ctx.lineWidth = it.variant === 'arch' ? Math.max(3, R * 0.2) : 1.5;
+      ctx.beginPath();
+      if (it.variant === 'arch') { ctx.moveTo(-w / 2 + pw, -h * 0.2); ctx.quadraticCurveTo(0, -h * 0.85, w / 2 - pw, -h * 0.2); }
+      else { ctx.moveTo(-w / 2 + pw, -h * 0.25); ctx.lineTo(w / 2 - pw, -h * 0.25); }
+      ctx.stroke();
+      break;
+    }
+    case 'fitness': {
+      shadowEllipse(w * 0.06, h * 0.38, w * 0.5, h * 0.2);
+      ctx.strokeStyle = outline; ctx.lineWidth = 1.1;
+      if (it.variant === 'parachute') {
+        const r = Math.min(w, h * 1.1) / 2;
+        const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r); g.addColorStop(0, light); g.addColorStop(1, dark);
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, -h * 0.05, r, Math.PI, 0); ctx.quadraticCurveTo(0, -h * 0.05 + r * 0.3, -r, -h * 0.05); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        for (const a of [-0.5, 0, 0.5]) { ctx.beginPath(); ctx.moveTo(a * r, -h * 0.05 + r * 0.15); ctx.lineTo(0, h / 2); ctx.stroke(); }
+      } else if (it.variant === 'band') {
+        ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, R * 0.25);
+        ctx.beginPath(); ctx.ellipse(0, 0, w / 2 - ctx.lineWidth / 2, h / 2 - ctx.lineWidth / 2, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1; ctx.stroke();
+      } else if (it.variant === 'sled') {
+        ctx.fillStyle = shade(c, 0.2); ctx.beginPath(); ctx.roundRect(-w / 2, h * 0.15, w, h * 0.2, h * 0.08); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(-w * 0.3, -h / 2, w * 0.18, h * 0.7, 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.beginPath(); ctx.roundRect(w * 0.0, -h * 0.05, w * 0.3, h * 0.2, 2); ctx.fill(); ctx.stroke();
+      } else if (it.variant === 'box') {
+        ctx.fillStyle = dark; ctx.beginPath(); ctx.moveTo(-w / 2, -h * 0.2); ctx.lineTo(-w * 0.2, -h / 2); ctx.lineTo(w / 2, -h / 2); ctx.lineTo(w / 2, h * 0.2); ctx.lineTo(w * 0.2, h / 2); ctx.lineTo(-w / 2, h / 2); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = light; ctx.beginPath(); ctx.moveTo(-w / 2, -h * 0.2); ctx.lineTo(-w * 0.2, -h / 2); ctx.lineTo(w / 2, -h / 2); ctx.lineTo(w * 0.2, -h * 0.2); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = c; ctx.beginPath(); ctx.rect(-w / 2, -h * 0.2, w * 0.7, h * 0.7); ctx.fill(); ctx.stroke();
+      } else if (it.variant === 'balance') {
+        const g = ctx.createLinearGradient(-w / 2, 0, w / 2, 0); g.addColorStop(0, light); g.addColorStop(0.5, c); g.addColorStop(1, dark);
+        ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.ellipse(0, h * 0.3, w / 2, h * 0.18, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-w / 2, h * 0.3); ctx.bezierCurveTo(-w / 2, -h * 0.75, w / 2, -h * 0.75, w / 2, h * 0.3); ctx.closePath(); ctx.fill(); ctx.stroke();
+      } else {
+        ctx.strokeStyle = c; ctx.lineWidth = Math.max(1.5, R * 0.1);
+        ctx.beginPath(); ctx.moveTo(-w * 0.42, -h * 0.1); ctx.bezierCurveTo(-w * 0.3, h * 0.6, w * 0.3, h * 0.6, w * 0.42, -h * 0.1); ctx.stroke();
+        ctx.fillStyle = '#1f2937';
+        for (const x of [-1, 1]) { ctx.beginPath(); ctx.roundRect(x * w * 0.42 - R * 0.1, -h / 2, R * 0.2, h * 0.45, R * 0.06); ctx.fill(); }
+      }
+      break;
+    }
+    case 'org': {
+      ctx.strokeStyle = outline; ctx.lineWidth = 1.1;
+      if (it.variant === 'bibs') {
+        shadowEllipse(w * 0.05, h * 0.35, w * 0.48, h * 0.2);
+        for (let i = 2; i >= 0; i--) {
+          const y = -h * 0.1 + i * h * 0.12, ww = w * 0.8;
+          ctx.fillStyle = i ? shade(c, -0.15 * i) : c;
+          ctx.beginPath(); ctx.moveTo(-ww / 2, y + h * 0.3); ctx.lineTo(-ww / 2, y - h * 0.2); ctx.lineTo(-ww * 0.2, y - h * 0.35); ctx.quadraticCurveTo(0, y - h * 0.2, ww * 0.2, y - h * 0.35); ctx.lineTo(ww / 2, y - h * 0.2); ctx.lineTo(ww / 2, y + h * 0.3); ctx.closePath(); ctx.fill(); ctx.stroke();
+        }
+      } else if (it.variant === 'bench') {
+        shadowEllipse(w * 0.05, h * 0.42, w * 0.5, h * 0.15);
+        ctx.fillStyle = '#4b5563'; for (const x of [-0.42, 0.42]) ctx.fillRect(x * w - 2, -h * 0.05, 4, h * 0.5);
+        ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(-w / 2, -h * 0.15, w, h * 0.22, 3); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = shade(c, -0.25); ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h * 0.22, 3); ctx.fill(); ctx.stroke();
+      } else if (it.variant === 'board') {
+        shadowEllipse(w * 0.05, h * 0.45, w * 0.4, h * 0.1);
+        ctx.strokeStyle = '#4b5563'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-w * 0.35, h / 2); ctx.lineTo(0, -h * 0.2); ctx.lineTo(w * 0.35, h / 2); ctx.stroke();
+        ctx.fillStyle = c; ctx.strokeStyle = outline; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h * 0.62, 3); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#16a34a'; ctx.lineWidth = 1; ctx.strokeRect(-w * 0.4, -h * 0.42, w * 0.8, h * 0.46);
+        ctx.beginPath(); ctx.moveTo(0, -h * 0.42); ctx.lineTo(0, h * 0.04); ctx.stroke();
+      } else if (it.variant === 'water') {
+        shadowEllipse(w * 0.05, h * 0.4, w * 0.5, h * 0.18);
+        ctx.fillStyle = '#374151'; ctx.beginPath(); ctx.roundRect(-w / 2, -h * 0.05, w, h * 0.55, 3); ctx.fill(); ctx.stroke();
+        for (let i = 0; i < 4; i++) {
+          const x = -w * 0.36 + i * w * 0.24;
+          ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(x - w * 0.08, -h / 2, w * 0.16, h * 0.7, w * 0.05); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#f8fafc'; ctx.fillRect(x - w * 0.04, -h / 2 - 2, w * 0.08, 4);
+        }
+      } else if (it.variant === 'tape') {
+        const seg = w / 8;
+        for (let i = 0; i < 8; i++) { ctx.fillStyle = i % 2 ? '#ffffff' : c; ctx.fillRect(-w / 2 + i * seg, -h / 2, seg + 0.5, h); }
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      } else {
+        shadowEllipse(w * 0.05, h * 0.4, w * 0.5, h * 0.18);
+        ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(-w / 2, -h * 0.3, w, h * 0.8, 4); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -h * 0.3, w * 0.18, Math.PI, 0); ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.fillRect(-w * 0.06, -h * 0.12, w * 0.12, h * 0.44); ctx.fillRect(-w * 0.2, h * 0.04, w * 0.4, h * 0.12);
+      }
       break;
     }
     case 'ballbag': {
