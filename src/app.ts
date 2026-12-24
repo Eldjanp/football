@@ -70,6 +70,12 @@ export class App {
   textSize = 12;
   selectedId: string | null = null;
   pending: Pending = null;
+  /** 2D zoom / pan of the pitch (not saved in the project). */
+  zoom = { k: 1, x: 0, y: 0 };
+  touches = new Map<number, { x: number; y: number }>();
+  pinch: { d: number; mx: number; my: number; k: number; x: number; y: number } | null = null;
+  panDrag: { sx: number; sy: number; x: number; y: number; moved: boolean } | null = null;
+  zoomEl: HTMLElement | null = null;
   tab: PanelTab = 'team';
   tabL: PanelTab = 'team';
   teamTab: TeamId = 'home';
@@ -124,7 +130,7 @@ export class App {
     const subbar = h('div', { class: 'subbar' });
     this.canvas = h('canvas', { class: 'board-canvas' });
     const hint = h('div', { class: 'stage-hint' });
-    const stage = h('section', { class: 'stage' }, h('div', { class: 'canvas-wrap' }, this.canvas, hint));
+    const stage = h('section', { class: 'stage' }, h('div', { class: 'canvas-wrap' }, this.canvas, hint, this.buildZoomControl()));
     const sideL = h('aside', { class: 'side side-l' });
     const side = h('aside', { class: 'side side-r' });
     const main = h('div', { class: 'main' }, sideL, stage, side);
@@ -187,8 +193,47 @@ export class App {
     this.vw = render(this.ctx, this.cw, this.ch, this.dpr, {
       project: this.project, board: this.board, settings: this.settings,
       step: this.step, anim: this.anim, mode: this.playing ? 'play' : 'edit',
-      selectedId: this.selectedId, preview: this.preview, vertical: this.vertical,
+      selectedId: this.selectedId, preview: this.preview, vertical: this.vertical, zoom: this.zoom,
     });
+    this.updateZoomLabel();
+  }
+
+  // ---------------- 2D zoom / pan ----------------
+  clampPan() {
+    const z = this.zoom;
+    const mx = Math.max(0, (z.k - 1) * this.cw / 2 + 40), my = Math.max(0, (z.k - 1) * this.ch / 2 + 40);
+    z.x = Math.max(-mx, Math.min(mx, z.x)); z.y = Math.max(-my, Math.min(my, z.y));
+    if (z.k <= 1.001) { z.k = 1; z.x = 0; z.y = 0; }
+  }
+  /** Zoom to factor k keeping the screen point (sx, sy) fixed. */
+  zoomAt(k: number, sx = this.cw / 2, sy = this.ch / 2) {
+    const z = this.zoom;
+    k = Math.max(1, Math.min(6, k));
+    const cx = this.cw / 2, cy = this.ch / 2;
+    const p0x = cx + (sx - cx - z.x) / z.k, p0y = cy + (sy - cy - z.y) / z.k;
+    z.x = sx - cx - k * (p0x - cx); z.y = sy - cy - k * (p0y - cy); z.k = k;
+    this.clampPan(); this.requestDraw();
+  }
+  resetZoom() { this.zoom = { k: 1, x: 0, y: 0 }; this.requestDraw(); }
+  updateZoomLabel() {
+    const l = this.zoomEl?.querySelector('.zl'); if (l) l.textContent = Math.round(this.zoom.k * 100) + '%';
+    const p = this.zoomEl?.querySelector('.pl'); if (p) p.textContent = Math.round(this.settings.tokenScale * 100) + '%';
+  }
+  buildZoomControl() {
+    const btn = (ic: string, title: string, fn: () => void, txt?: string) => h('button', { class: 'zc-btn', title, onclick: (e: Event) => { e.stopPropagation(); fn(); }, html: txt ?? icon(ic, 18) });
+    const size = (d: number) => { this.settings.tokenScale = Math.max(0.5, Math.min(2.5, +(this.settings.tokenScale + d).toFixed(2))); this.saveSettings(); this.requestDraw(); };
+    this.zoomEl = h('div', { class: 'zoom-ctl' },
+      h('div', { class: 'zc-grp', title: T('Zmadhimi i fushës', 'Pitch zoom') },
+        btn('', T('Zvogëlo fushën', 'Zoom out'), () => this.zoomAt(this.zoom.k / 1.25), '−'),
+        h('button', { class: 'zc-btn zl', title: T('Kthe në 100%', 'Reset to 100%'), onclick: (e: Event) => { e.stopPropagation(); this.resetZoom(); } }, '100%'),
+        btn('', T('Zmadho fushën', 'Zoom in'), () => this.zoomAt(this.zoom.k * 1.25), '+')),
+      h('div', { class: 'zc-grp', title: T('Madhësia e lojtarëve dhe pajisjeve', 'Player & equipment size') },
+        h('span', { class: 'zc-ic', html: icon('person', 16) }),
+        btn('', T('Lojtarë më të vegjël', 'Smaller players'), () => size(-0.1), '−'),
+        h('span', { class: 'zc-btn pl' }, '100%'),
+        btn('', T('Lojtarë më të mëdhenj', 'Bigger players'), () => size(0.1), '+')),
+    );
+    return this.zoomEl;
   }
 
   refreshAll() {
@@ -257,7 +302,7 @@ export class App {
 
   selectBoard(id: string) {
     this.stop();
-    this.project.current = id; this.step = 0; this.selectedId = null;
+    this.project.current = id; this.step = 0; this.selectedId = null; this.zoom = { k: 1, x: 0, y: 0 };
     autosave(this.project);
     this.view = 'board';
     this.refreshAll();
@@ -1172,8 +1217,65 @@ export class App {
     const c = this.canvas;
     c.style.touchAction = 'none';
     const sp = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    // ---- pinch zoom (two fingers) / pan ----
+    const endPinch = (e: PointerEvent) => {
+      this.touches.delete(e.pointerId);
+      if (this.touches.size < 2) this.pinch = null;
+    };
     c.addEventListener('pointerdown', e => {
-      if (!this.vw || e.button === 2) return;
+      if (e.pointerType === 'touch') {
+        this.touches.set(e.pointerId, sp(e));
+        if (this.touches.size === 2) {
+          // second finger: cancel whatever the first finger started and begin pinch
+          this.drag = null; this.preview = null; this.panDrag = null;
+          if (this.activePointer !== null) { try { c.releasePointerCapture(this.activePointer); } catch { /* */ } }
+          this.activePointer = null;
+          const [a, b2] = [...this.touches.values()];
+          this.pinch = { d: Math.max(10, dist(a, b2)), mx: (a.x + b2.x) / 2, my: (a.y + b2.y) / 2, k: this.zoom.k, x: this.zoom.x, y: this.zoom.y };
+          this.requestDraw();
+          return;
+        }
+      }
+      if (this.pinch) return;
+      if (e.button === 1 || (e.button === 0 && e.altKey)) {
+        // middle mouse / Alt+drag = pan
+        e.preventDefault();
+        this.panDrag = { sx: e.clientX, sy: e.clientY, x: this.zoom.x, y: this.zoom.y, moved: true };
+        c.setPointerCapture(e.pointerId);
+        return;
+      }
+    });
+    c.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, sp(e));
+      if (this.pinch && this.touches.size >= 2) {
+        const [a, b2] = [...this.touches.values()];
+        const pz = this.pinch, d = Math.max(10, dist(a, b2));
+        const mx = (a.x + b2.x) / 2, my = (a.y + b2.y) / 2;
+        // restore pinch-start state, then zoom about the start midpoint and follow the finger movement
+        this.zoom = { k: pz.k, x: pz.x, y: pz.y };
+        this.zoomAt(pz.k * d / pz.d, pz.mx, pz.my);
+        this.zoom.x += mx - pz.mx; this.zoom.y += my - pz.my;
+        this.clampPan(); this.requestDraw();
+        return;
+      }
+      if (this.panDrag) {
+        const pd = this.panDrag;
+        this.zoom.x = pd.x + (e.clientX - pd.sx); this.zoom.y = pd.y + (e.clientY - pd.sy);
+        if (Math.hypot(e.clientX - pd.sx, e.clientY - pd.sy) > 4) pd.moved = true;
+        this.clampPan(); this.requestDraw();
+      }
+    });
+    const panEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') endPinch(e);
+      if (this.panDrag) {
+        const pd = this.panDrag; this.panDrag = null;
+        if (!pd.moved) this.select(null);
+      }
+    };
+    c.addEventListener('pointerup', panEnd);
+    c.addEventListener('pointercancel', panEnd);
+    c.addEventListener('pointerdown', e => {
+      if (!this.vw || e.button === 2 || e.button === 1 || this.pinch || this.panDrag) return;
       // stylus support: palm rejection + optional "pen only" mode
       if (e.pointerType === 'pen') this.penDownAt = performance.now();
       if (e.pointerType === 'touch') {
@@ -1191,7 +1293,11 @@ export class App {
       switch (this.tool) {
         case 'select': {
           const hit = this.hitTest(s);
-          if (!hit) { this.select(null); this.drag = null; return; }
+          if (!hit) {
+            this.drag = null;
+            if (this.zoom.k > 1.001) { this.activePointer = null; this.panDrag = { sx: e.clientX, sy: e.clientY, x: this.zoom.x, y: this.zoom.y, moved: false }; return; }
+            this.select(null); return;
+          }
           if (hit.type === 'h-del') {
             const ho = this.findObj(hit.id);
             if (ho?.locked) { this.commit(() => { ho.locked = undefined; }); toast(T('U zhbllokua.', 'Unlocked.')); }
@@ -1352,7 +1458,13 @@ export class App {
     // mouse wheel over a selected item: resize (Shift = rotate)
     c.addEventListener('wheel', e => {
       const o = this.findObj(this.selectedId);
-      if (!o || o.kind !== 'item') return;
+      if (!o || o.kind !== 'item' || e.ctrlKey) {
+        // zoom the pitch around the mouse pointer (Ctrl + wheel / touchpad pinch included)
+        e.preventDefault();
+        const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+        this.zoomAt(this.zoom.k * f, e.offsetX, e.offsetY);
+        return;
+      }
       e.preventDefault();
       if (e.shiftKey) o.rot = (o.rot + (e.deltaY > 0 ? 15 : -15) + 360) % 360;
       else o.scale = Math.max(0.3, Math.min(4, +(o.scale * (e.deltaY > 0 ? 0.92 : 1.08)).toFixed(2)));

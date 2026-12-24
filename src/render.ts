@@ -15,6 +15,8 @@ export interface RenderOpts {
   hoverId?: string | null;
   vertical?: boolean;
   handles?: boolean;
+  /** 2D zoom (k) and pan in CSS px, applied on top of the fitted view. */
+  zoom?: { k: number; x: number; y: number } | null;
 }
 
 export const ACCENT = '#b8f53b';
@@ -26,7 +28,12 @@ export function tokenR(v: View, s: Settings) {
 
 export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dpr: number, o: RenderOpts): View {
   const b = o.board;
-  const v = makeView(b.field, cw, ch, o.mode === 'export' ? 0 : 6, o.vertical);
+  let v = makeView(b.field, cw, ch, o.mode === 'export' ? 0 : 6, o.vertical);
+  if (o.zoom && (o.zoom.k !== 1 || o.zoom.x || o.zoom.y)) {
+    const z = o.zoom;
+    const m = new DOMMatrix().translate(cw / 2 + z.x, ch / 2 + z.y).scale(z.k).translate(-cw / 2, -ch / 2).multiply(v.m);
+    v = { ...v, m, inv: m.inverse(), s: v.s * z.k };
+  }
   const R = tokenR(v, o.settings);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);

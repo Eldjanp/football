@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import * as BGU from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { App } from './app';
 import type { Board, ItemObj, LineObj, MovableObj, PlayerObj, Settings } from './types';
-import { fieldDims, viewRect, samplePath, polyLength, voronoiCells, connectorPairs, dist } from './geometry';
+import { fieldDims, viewRect, samplePath, polyLength, voronoiCells, connectorPairs, dist, pointAt } from './geometry';
+import type { Pt } from './types';
 import { posAt, posBetween, stepCount, defaultEffects } from './store';
 import { render, playerKit } from './render';
 import { isPersonItem } from './items';
@@ -77,102 +79,158 @@ function makeBall(variant: string, color: string) {
 
 // ---------------------------------------------------------------- people
 export interface Human {
-  g: THREE.Group; hips: THREE.Group; spine: THREE.Group; head: THREE.Group;
-  thighL: THREE.Group; thighR: THREE.Group; kneeL: THREE.Group; kneeR: THREE.Group;
-  armL: THREE.Group; armR: THREE.Group; elbowL: THREE.Group; elbowR: THREE.Group;
-  phase: number; kick: number; gk: boolean; baseY: number; idle: number;
+  g: THREE.Group; hips: THREE.Object3D; spine: THREE.Object3D; head: THREE.Object3D;
+  thighL: THREE.Object3D; thighR: THREE.Object3D; kneeL: THREE.Object3D; kneeR: THREE.Object3D;
+  armL: THREE.Object3D; armR: THREE.Object3D; elbowL: THREE.Object3D; elbowR: THREE.Object3D;
+  phase: number; kick: number; gk: boolean; baseY: number; idle: number; footR: number;
 }
 
 interface Kit { shirt: string; shorts: string; socks: string; number: string | null; numberColor: string; gloves?: string; bib?: string; secondary?: string; stripes?: boolean; }
 
 function lathe(points: [number, number][], m: THREE.Material, seg = 18) {
+  // three.js expects the profile bottom → top for outward-facing surfaces
+  if (points[0][1] > points[points.length - 1][1]) points = points.slice().reverse();
   const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map(([x, y]) => new THREE.Vector2(x, y)), seg), m);
   mesh.castShadow = true;
   return mesh;
 }
 const sphere = (r: number, m: THREE.Material, ws = 14, hs = 10) => { const s = new THREE.Mesh(new THREE.SphereGeometry(r, ws, hs), m); s.castShadow = true; return s; };
-/** Tapered limb hanging down (-Y) from its joint, with rounded joints so nothing looks detached. */
-function limb(len: number, r1: number, r2: number, m: THREE.Material, profile?: [number, number][], cap = true) {
+/** Tapered limb hanging down (-Y) from its joint. */
+function limb(len: number, m: THREE.Material, profile: [number, number][], cap = true) {
   const g = new THREE.Group();
-  const pts: [number, number][] = profile
-    ? profile.map(([r, f]) => [r, -f * len] as [number, number])
-    : [[r1 * 0.98, 0], [r1, -len * 0.12], [(r1 + r2) / 2 * 1.04, -len * 0.5], [r2, -len * 0.92], [r2 * 0.98, -len]];
-  const body = lathe([[0, pts[0][1]], ...pts, [0, -len]], m, 14);
-  g.add(body);
-  if (cap) { const top = sphere(pts[0][0], m); g.add(top); }
+  const pts = profile.map(([r, f]) => [r, -f * len] as [number, number]);
+  g.add(lathe([[0, pts[0][1]], ...pts, [0, -len]], m, 16));
+  if (cap) g.add(sphere(pts[0][0], m, 16, 12));
+  else (g.children[0] as THREE.Mesh).material = m; // open top is tucked inside the previous segment
   return g;
 }
+const cloth = (c: string) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, metalness: 0 });
 
-/** Shirt fabric: a little sheen so it reads as cloth. */
-const cloth = (c: string) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.78, metalness: 0 });
+/** A skeleton joint with the bone's segment (tip, in local space) and thickness used for skin weights. */
+function joint(name: string, tip: [number, number, number], r: number) {
+  const b = new THREE.Bone(); b.name = name; b.userData.tip = new THREE.Vector3(...tip); b.userData.r = r; return b;
+}
+/** Mark meshes to be merged into the continuous skinned body, bound to these candidate bones. */
+function skinTo(o: THREE.Object3D, ...bones: THREE.Bone[]) { o.traverse(x => { if ((x as THREE.Mesh).isMesh) x.userData.skin = bones; }); return o; }
 
-/** Articulated footballer (faces +X). body: man / woman / kid. */
+/**
+ * Bake every tagged mesh into one SkinnedMesh per material, with smooth weights between neighbouring bones
+ * (distance to each bone segment, normalised by the bone thickness). Joints bend like real limbs instead of
+ * separate rigid parts.
+ */
+function bakeSkin(g: THREE.Group) {
+  g.updateMatrixWorld(true);
+  const bones: THREE.Bone[] = [];
+  g.traverse(o => { if ((o as THREE.Bone).isBone) bones.push(o as THREE.Bone); });
+  const segs = new Map<THREE.Bone, { a: THREE.Vector3; b: THREE.Vector3; r: number }>();
+  for (const bn of bones) segs.set(bn, { a: bn.getWorldPosition(new THREE.Vector3()), b: bn.localToWorld((bn.userData.tip as THREE.Vector3).clone()), r: bn.userData.r });
+  const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const remove: THREE.Mesh[] = [];
+  const v = new THREE.Vector3(), ab = new THREE.Vector3(), av = new THREE.Vector3();
+  const segDist = (sg: { a: THREE.Vector3; b: THREE.Vector3 }) => {
+    ab.subVectors(sg.b, sg.a); av.subVectors(v, sg.a);
+    const t = Math.max(0, Math.min(1, av.dot(ab) / Math.max(1e-6, ab.lengthSq())));
+    return av.sub(ab.multiplyScalar(t)).length();
+  };
+  g.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.userData.skin) return;
+    const cand = m.userData.skin as THREE.Bone[];
+    let geo = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    if (!geo.index) geo = BGU.mergeVertices(geo);
+    for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') geo.deleteAttribute(k);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const si = new Uint16Array(pos.count * 4), sw = new Float32Array(pos.count * 4);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      const ws = cand.map(bn => { const sg = segs.get(bn)!; const d = segDist(sg) / sg.r; return { i: bones.indexOf(bn), w: 1 / (Math.pow(d, 6) + 1e-4) }; })
+        .sort((x, y) => y.w - x.w).slice(0, 4);
+      const tot = ws.reduce((t, x) => t + x.w, 0);
+      ws.forEach((x, j) => { si[i * 4 + j] = x.i; sw[i * 4 + j] = x.w / tot; });
+    }
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+    const mt = m.material as THREE.Material;
+    if (!byMat.has(mt)) byMat.set(mt, []);
+    byMat.get(mt)!.push(geo);
+    remove.push(m);
+  });
+  remove.forEach(m => m.parent?.remove(m));
+  const skeleton = new THREE.Skeleton(bones);
+  for (const [mt, list] of byMat) {
+    const merged = BGU.mergeGeometries(list, false);
+    if (!merged) continue;
+    const sm = new THREE.SkinnedMesh(merged, mt);
+    sm.castShadow = true; sm.frustumCulled = false;
+    g.add(sm);
+    sm.bind(skeleton, new THREE.Matrix4());
+  }
+}
+
+/** Articulated, skinned footballer (faces +X). body: man / woman / kid. */
 export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, scale: number, gk = false): Human {
   const g = new THREE.Group();
-  const skin = new THREE.MeshStandardMaterial({ color: SKINS[skinIdx % SKINS.length], roughness: 0.62, metalness: 0 });
+  const skin = new THREE.MeshStandardMaterial({ color: SKINS[skinIdx % SKINS.length], roughness: 0.6, metalness: 0 });
   const hairC = HAIRS[(skinIdx * 7 + 3) % HAIRS.length];
   const hairM = mat(hairC, 0.95);
   const shirt = cloth(kit.shirt), shorts = cloth(kit.shorts), socks = cloth(kit.socks);
+  const armM = gk ? shirt : skin;
   const bootC = ['#111111', '#f8fafc', '#1d4ed8', '#f97316', '#111111', '#e11d48'][skinIdx % 6];
   const boot = new THREE.MeshStandardMaterial({ color: bootC, roughness: 0.3, metalness: 0.1 });
   const sole = mat(bootC === '#111111' ? '#f8fafc' : '#111111', 0.6);
   const woman = body === 'woman';
-  const sh = woman ? 0.18 : 0.205; // shoulder joint distance from the centre
+  const sh = woman ? 0.17 : 0.195; // shoulder joint distance from the centre (before torso depth scale)
 
-  const hips = new THREE.Group(); hips.position.y = 0.95; g.add(hips);
-  // shorts (pelvis)
-  const pelvis = lathe([[0, -0.15], [0.135, -0.15], woman ? [0.16, -0.06] : [0.15, -0.06], [0.146, 0.02], [0.125, 0.09], [0, 0.1]], shorts);
+  const hips = joint('hips', [0, 0.08, 0], 0.15); hips.position.y = 0.95; g.add(hips);
+  const spine = joint('spine', [0, 0.52, 0], 0.17); spine.position.y = 0.07; hips.add(spine);
+  const head = joint('head', [0.02, 0.2, 0], 0.09); head.position.y = 0.66; spine.add(head);
+
+  // ---- pelvis / shorts
+  const pelvis = lathe([[0, -0.16], [0.12, -0.16], woman ? [0.158, -0.08] : [0.15, -0.08], [0.148, 0.0], [0.13, 0.09], [0, 0.1]], shorts);
   pelvis.scale.z = 1.3; hips.add(pelvis);
-  
 
-  const leg = (side: number) => {
-    const thigh = new THREE.Group(); thigh.position.set(0, -0.07, side * 0.095); hips.add(thigh);
-    // shorts leg opening, wider than the thigh
-    const sl = lathe([[0, 0.02], [0.112, 0.02], [0.115, -0.07], [0.11, -0.18], [0, -0.18]], shorts, 16); thigh.add(sl);
-    thigh.add(limb(0.44, 0.095, 0.058, skin, [[0.096, 0], [0.1, 0.15], [0.088, 0.45], [0.068, 0.8], [0.058, 1]]));
-    const knee = new THREE.Group(); knee.position.y = -0.44; thigh.add(knee);
-    knee.add(sphere(0.056, skin));
-    // shin + calf in socks, shin-pad bulge in front
-    const shin = limb(0.43, 0.056, 0.038, socks, [[0.054, 0.0], [0.072, 0.22], [0.066, 0.42], [0.048, 0.72], [0.039, 1]], false);
-    knee.add(shin);
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.009, 6, 16), socks); band.rotation.x = Math.PI / 2; band.position.y = -0.03; knee.add(band);
+  const legs = [-1, 1].map(side => {
+    const thigh = joint(side < 0 ? 'thighL' : 'thighR', [0, -0.44, 0], 0.085); thigh.position.set(0, -0.07, side * 0.093); hips.add(thigh);
+    const knee = joint(side < 0 ? 'kneeL' : 'kneeR', [0, -0.43, 0], 0.06); knee.position.y = -0.44; thigh.add(knee);
+    const sl = lathe([[0, 0.04], [0.112, 0.04], [0.116, -0.06], [0.112, -0.19], [0, -0.19]], shorts, 18); thigh.add(sl);
+    const th = limb(0.5, skin, [[0.094, 0], [0.098, 0.13], [0.087, 0.4], [0.066, 0.72], [0.056, 0.88], [0.05, 1]]); thigh.add(th);
+    const shin = limb(0.43, socks, [[0.045, -0.12], [0.06, -0.08], [0.062, -0.04], [0.06, 0.04], [0.071, 0.22], [0.065, 0.42], [0.047, 0.72], [0.039, 1]], false); knee.add(shin);
     const ankle = sphere(0.04, socks); ankle.position.y = -0.43; knee.add(ankle);
-    // boot: rounded toe, heel, sole
-    const bootM = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 10), boot);
+    // boot (rigid with the lower leg)
+    const bootM = new THREE.Mesh(new THREE.SphereGeometry(0.06, 18, 12), boot);
     bootM.scale.set(2.1, 0.78, 0.95); bootM.position.set(0.055, -0.47, 0); bootM.castShadow = true; knee.add(bootM);
     const heel = sphere(0.045, boot); heel.position.set(-0.02, -0.455, 0); knee.add(heel);
     const so = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.014, 0.09), sole); so.position.set(0.05, -0.508, 0); knee.add(so);
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.012, 0.1), mat(bootC === '#f8fafc' ? '#111111' : '#f8fafc', 0.4)); stripe.position.set(0.02, -0.465, 0); stripe.rotation.z = 0.5; knee.add(stripe);
+    skinTo(sl, thigh, hips); skinTo(th, thigh, knee, hips); skinTo(shin, knee, thigh); skinTo(ankle, knee);
     return { thigh, knee };
-  };
-  const L = leg(-1), R = leg(1);
+  });
+  skinTo(pelvis, hips, legs[0].thigh, legs[1].thigh, spine);
 
-  const spine = new THREE.Group(); spine.position.y = 0.07; hips.add(spine);
+  // ---- torso
   const torso = lathe(woman
-    ? [[0.158, -0.03], [0.16, 0.02], [0.15, 0.1], [0.165, 0.2], [0.18, 0.3], [0.172, 0.4], [0.14, 0.47], [0.08, 0.51], [0, 0.52]]
-    : [[0.163, -0.03], [0.165, 0.02], [0.158, 0.1], [0.175, 0.2], [0.198, 0.31], [0.2, 0.39], [0.17, 0.46], [0.1, 0.51], [0, 0.525]], shirt, 22);
+    ? [[0.155, -0.05], [0.158, 0.02], [0.148, 0.1], [0.163, 0.2], [0.178, 0.3], [0.17, 0.4], [0.14, 0.47], [0.08, 0.51], [0, 0.52]]
+    : [[0.16, -0.05], [0.163, 0.02], [0.157, 0.1], [0.174, 0.2], [0.196, 0.31], [0.198, 0.39], [0.17, 0.46], [0.1, 0.51], [0, 0.525]], shirt, 24);
   torso.scale.z = 1.3; spine.add(torso);
-  (torso.material as THREE.Material).side = THREE.DoubleSide;
-  // trapezius / shoulder line so arms join the torso smoothly
-  const traps = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, sh * 2 - 0.06, 4, 12), shirt);
-  traps.rotation.x = Math.PI / 2; traps.scale.set(0.95, 1, 0.75); traps.position.y = 0.445; traps.castShadow = true; spine.add(traps);
+  const traps = new THREE.Mesh(new THREE.CapsuleGeometry(0.066, sh * 2.6 - 0.16, 6, 14), shirt);
+  traps.rotation.x = Math.PI / 2; traps.scale.set(0.95, 1, 0.72); traps.position.y = 0.44; spine.add(traps);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.058, 0.13, 14), skin); neck.position.y = 0.56; spine.add(neck);
+  skinTo(torso, spine, hips); skinTo(traps, spine); skinTo(neck, spine, head);
   if (kit.stripes && kit.secondary) {
-    for (const z of [-0.12, 0, 0.12]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.46, 0.05), cloth(kit.secondary)); st.position.set(0, 0.22, z * 1.3); spine.add(st); }
+    for (const z of [-0.12, 0, 0.12]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.405, 0.44, 0.05), cloth(kit.secondary)); st.position.set(0, 0.22, z * 1.3); st.castShadow = true; spine.add(st); }
   }
   if (kit.bib) { const bib = lathe([[0, 0.04], [0.18, 0.04], [0.205, 0.3], [0.2, 0.42], [0, 0.42]], cloth(kit.bib), 20); bib.scale.z = 1.36; bib.scale.x = 1.04; spine.add(bib); }
   const collar = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.014, 6, 16), cloth(kit.secondary || kit.shirt)); collar.rotation.x = Math.PI / 2; collar.position.y = 0.515; spine.add(collar);
   if (kit.number) {
     const back = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), new THREE.MeshBasicMaterial({ map: numberTexture(kit.number, kit.numberColor), transparent: true }));
-    back.position.set(-0.205, 0.28, 0); back.rotation.y = -Math.PI / 2; spine.add(back);
+    back.position.set(-0.203, 0.28, 0); back.rotation.y = -Math.PI / 2; spine.add(back);
     const front = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.09), new THREE.MeshBasicMaterial({ map: numberTexture(kit.number, kit.numberColor), transparent: true }));
-    front.position.set(0.205, 0.35, 0.08); front.rotation.y = Math.PI / 2; spine.add(front);
+    front.position.set(0.203, 0.35, 0.08); front.rotation.y = Math.PI / 2; spine.add(front);
   }
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.057, 0.12, 12), skin); neck.position.y = 0.56; neck.castShadow = true; spine.add(neck);
 
-  // head
-  const head = new THREE.Group(); head.position.y = 0.69; spine.add(head);
-  const skull = sphere(0.1, skin, 22, 16); skull.scale.set(1.04, 1.13, 0.86); head.add(skull);
-  const jaw = sphere(0.068, skin, 14, 10); jaw.scale.set(1.05, 0.85, 0.98); jaw.position.set(0.032, -0.062, 0); head.add(jaw);
+  // ---- head (rigid)
+  const skull = sphere(0.1, skin, 24, 18); skull.scale.set(1.04, 1.13, 0.86); head.add(skull);
+  const jaw = sphere(0.068, skin, 16, 12); jaw.scale.set(1.05, 0.85, 0.98); jaw.position.set(0.032, -0.062, 0); head.add(jaw);
   const chin = sphere(0.025, skin, 8, 6); chin.position.set(0.085, -0.088, 0); head.add(chin);
   const nose = sphere(0.017, skin, 8, 6); nose.scale.set(1.1, 1.5, 0.85); nose.position.set(0.102, -0.01, 0); head.add(nose);
   for (const z of [-1, 1]) {
@@ -182,35 +240,35 @@ export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, s
     const brow = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.008, 0.032), hairM); brow.position.set(0.092, 0.041, z * 0.035); brow.rotation.x = z * 0.15; head.add(brow);
   }
   const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.005, 0.03), mat('#7f3b32', 0.6)); mouth.position.set(0.094, -0.053, 0); head.add(mouth);
-  // hair styles
   const style = woman ? 9 : skinIdx % 5;
-  if (style === 4) { /* shaved */ const cap = new THREE.Mesh(new THREE.SphereGeometry(0.103, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.42), mat(hairC, 1)); cap.position.set(-0.01, 0.012, 0); cap.scale.set(1.04, 1.12, 0.9); cap.rotation.z = 0.32; head.add(cap); }
+  if (style === 4) { const cap = new THREE.Mesh(new THREE.SphereGeometry(0.103, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.42), mat(hairC, 1)); cap.position.set(-0.01, 0.012, 0); cap.scale.set(1.04, 1.12, 0.9); cap.rotation.z = 0.32; head.add(cap); }
   else {
     const vol = style === 2 ? 1.12 : style === 3 ? 1.22 : 1.06;
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.105, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.105, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM);
     cap.position.set(-0.012, 0.018, 0); cap.scale.set(1.04 * vol, 1.12 * (style === 3 ? 1.15 : 1), 0.9 * vol); cap.rotation.z = 0.38; cap.castShadow = true; head.add(cap);
     if (style === 1 || style === 9) { const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), hairM); fringe.scale.set(0.6, 0.45, 1.4); fringe.position.set(0.06, 0.085, 0.01); head.add(fringe); }
   }
-  if (woman) { const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.17, 4, 8), hairM); tail.position.set(-0.13, -0.08, 0); tail.rotation.z = -0.3; tail.castShadow = true; head.add(tail); const tie = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.008, 6, 12), mat(kit.shirt)); tie.position.set(-0.11, 0.0, 0); tie.rotation.y = Math.PI / 2; tie.rotation.x = 0.3; head.add(tie); }
+  if (woman) { const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.17, 4, 8), hairM); tail.position.set(-0.13, -0.08, 0); tail.rotation.z = -0.3; tail.castShadow = true; head.add(tail); }
 
-  const arm = (side: number) => {
-    const shoulder = new THREE.Group(); shoulder.position.set(0, 0.44, side * sh * 1.3); spine.add(shoulder);
-    shoulder.add(sphere(0.064, shirt));
-    const sleeve = lathe([[0, 0.01], [0.072, 0.01], [0.071, -0.08], [0.066, -0.16], [0, -0.16]], shirt, 14); shoulder.add(sleeve);
-    shoulder.add(limb(0.28, 0.058, 0.043, gk ? shirt : skin, [[0.058, 0], [0.061, 0.3], [0.051, 0.7], [0.043, 1]]));
-    const elbow = new THREE.Group(); elbow.position.y = -0.28; shoulder.add(elbow);
-    elbow.add(limb(0.25, 0.043, 0.031, gk ? shirt : skin, [[0.043, 0], [0.048, 0.25], [0.038, 0.75], [0.031, 1]]));
+  // ---- arms
+  const arms = [-1, 1].map(side => {
+    const shoulder = joint(side < 0 ? 'armL' : 'armR', [0, -0.28, 0], 0.055); shoulder.position.set(0, 0.44, side * sh * 1.3); spine.add(shoulder);
+    const elbow = joint(side < 0 ? 'elbowL' : 'elbowR', [0, -0.26, 0], 0.042); elbow.position.y = -0.28; shoulder.add(elbow);
+    const ball = sphere(0.056, shirt, 16, 12); ball.position.y = -0.01; shoulder.add(ball);
+    const sleeve = lathe([[0, 0.0], [0.058, 0.0], [0.066, -0.06], [0.066, -0.12], [0.063, -0.17], [0, -0.17]], shirt, 16); shoulder.add(sleeve);
+    const upper = limb(0.31, armM, [[0.057, 0], [0.06, 0.27], [0.05, 0.63], [0.043, 0.88], [0.04, 1]]); shoulder.add(upper);
+    const fore = limb(0.25, armM, [[0.03, -0.25], [0.04, -0.1], [0.044, 0.05], [0.048, 0.25], [0.038, 0.75], [0.031, 1]], false); elbow.add(fore);
     const hand = sphere(gk ? 0.06 : 0.043, gk ? mat(kit.gloves || '#f8fafc', 0.6) : skin, 12, 8);
     hand.position.y = -0.29; hand.scale.set(0.85, 1.25, gk ? 0.7 : 0.6); elbow.add(hand);
-    if (gk) { const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.05, 12), mat('#111827', 0.5)); cuff.position.y = -0.245; elbow.add(cuff); }
+    skinTo(ball, shoulder, spine); skinTo(sleeve, shoulder, spine); skinTo(upper, shoulder, elbow); skinTo(fore, elbow, shoulder);
     return { shoulder, elbow };
-  };
-  const AL = arm(-1), AR = arm(1);
+  });
 
+  bakeSkin(g);
   const s = scale * (body === 'kid' ? 0.72 : woman ? 0.93 : 1);
   g.scale.setScalar(s);
   if (body === 'kid') head.scale.setScalar(1.15);
-  return { g, hips, spine, head, thighL: L.thigh, thighR: R.thigh, kneeL: L.knee, kneeR: R.knee, armL: AL.shoulder, armR: AR.shoulder, elbowL: AL.elbow, elbowR: AR.elbow, phase: Math.random() * Math.PI * 2, kick: -1, gk, baseY: 0.95, idle: Math.random() * 10 };
+  return { g, hips, spine, head, thighL: legs[0].thigh, thighR: legs[1].thigh, kneeL: legs[0].knee, kneeR: legs[1].knee, armL: arms[0].shoulder, armR: arms[1].shoulder, elbowL: arms[0].elbow, elbowR: arms[1].elbow, phase: Math.random() * Math.PI * 2, kick: -1, gk, baseY: 0.95, idle: Math.random() * 10, footR: 0 };
 }
 
 /** Run / jog / idle / goalkeeper / kick pose. speed in m/s (real-world, unscaled). */
@@ -782,54 +840,141 @@ export function open3D(app: App) {
     if (l.style === 'double') return Math.min(1.6, len * 0.04);
     return 0;
   };
-  /** Players who kick the ball at the start of transition k. */
-  const kickers = (k: number) => {
-    const set = new Set<string>();
-    objs.forEach(b => {
-      if (!b.ball) return;
-      const l = passLine(b.o, k);
-      if (!l || (l.style !== 'pass' && l.style !== 'double')) return;
-      const bp = posAt(board, b.o, k);
-      let best: Obj3 | null = null, bd = 3;
-      objs.forEach(p => { if (!p.human || p.o.kind !== 'player') return; const pp = posAt(board, p.o, k); const dd = dist(bp, pp); if (dd < bd) { bd = dd; best = p; } });
-      if (best) set.add((best as Obj3).o.id);
-    });
-    return set;
+  /** Player who has the ball at step k (closest player within reach in the 2D plan). */
+  const ownerAt = (ballO: MovableObj, k: number): Obj3 | null => {
+    const bp = posAt(board, ballO, k);
+    let best: Obj3 | null = null, bd = 2.6;
+    for (const p of objs) {
+      if (!p.human || p.o.kind !== 'player') continue;
+      const dd = dist(bp, posAt(board, p.o, k));
+      if (dd < bd) { bd = dd; best = p; }
+    }
+    return best;
   };
-  let kickSet = new Set<string>();
-  let kickK = -1;
-
-  const tmpQ = new THREE.Quaternion(), axis = new THREE.Vector3();
-  const place = (dt: number) => {
-    if (anim && anim.k !== kickK) { kickK = anim.k; kickSet = kickers(anim.k); }
+  interface BallPlan { kicker: Obj3 | null; receiver: Obj3 | null; kick: boolean; line: LineObj | null; from: THREE.Vector3 | null; a: Pt; b: Pt }
+  let plans = new Map<string, BallPlan>();
+  let planK = -1;
+  const KICK_T = 0.2; // fraction of the step spent on the run-up / swing before the ball leaves the foot
+  const makePlans = (k: number) => {
+    plans = new Map();
     for (const ob of objs) {
+      if (!ob.ball) continue;
+      const a = posAt(board, ob.o, k), next = board.frames[k + 1]?.[ob.o.id];
+      const b2 = next ? { x: next.x, y: next.y } : a;
+      const line = passLine(ob.o, k);
+      const kicker = ownerAt(ob.o, k), receiver = ownerAt(ob.o, k + 1);
+      const travel = dist(a, b2);
+      const kick = travel > 0.3 && (!!line && (line.style === 'pass' || line.style === 'double') || (travel > 4 && !!kicker && kicker !== receiver));
+      plans.set(ob.o.id, { kicker, receiver, kick, line, from: null, a, b: b2 });
+    }
+  };
+  const footPoint = (p: Obj3, out: THREE.Vector3, r: number, extra = 0) => {
+    const h = p.human!.g.rotation.y;
+    const reach = 0.3 * settings.scale3d * (settings.body3d === 'kid' ? 0.75 : 1) + r + extra;
+    out.set(p.node.position.x + Math.cos(h) * reach, 0, p.node.position.z - Math.sin(h) * reach);
+    return out;
+  };
+
+  const tmpQ = new THREE.Quaternion(), axis = new THREE.Vector3(), tv = new THREE.Vector3(), tv2 = new THREE.Vector3();
+  let clock = 0;
+  const place = (dt: number) => {
+    clock += dt;
+    if (anim && anim.k !== planK) { planK = anim.k; makePlans(anim.k); }
+    if (!anim) planK = -1;
+    const kickerIds = new Map<string, Pt>(); // kicker id -> 2D target (to face it)
+    if (anim) for (const pl of plans.values()) if (pl.kick && pl.kicker && anim.t < KICK_T + 0.08) kickerIds.set(pl.kicker.o.id, pl.b);
+    const ballObj = objs.find(b => b.ball);
+
+    // ---- people and equipment
+    for (const ob of objs) {
+      if (ob.ball) continue;
       const p = anim ? posBetween(board, ob.o, anim.k, anim.t, settings.easing) : posAt(board, ob.o, step);
       const x = p.x - L / 2, z = p.y - W / 2;
-      let y = 0;
-      if (ob.ball && anim) y = Math.sin(Math.PI * Math.min(1, Math.max(0, (anim.t - 0.08) / 0.92))) * loft(ob.o, anim.k);
       const first = isNaN(ob.last.x);
       const dx = first ? 0 : x - ob.last.x, dz = first ? 0 : z - ob.last.z;
       const moved = Math.hypot(dx, dz);
       const speed = dt > 0 ? moved / dt : 0;
-      ob.node.position.set(x, y, z);
-      ob.last.set(x, y, z);
-      if (ob.human) {
-        if (speed > 0.35) ob.heading = Math.atan2(-dz, dx);
-        else if (ob.o.kind === 'player' && speed < 0.15) {
-          // standing: turn to watch the ball
-          const ball = objs.find(b => b.ball);
-          if (ball) ob.heading = Math.atan2(-(ball.node.position.z - z), ball.node.position.x - x);
-        }
-        const cur = ob.human.g.rotation.y;
-        let diff = ob.heading - cur; while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
-        ob.human.g.rotation.y = cur + diff * Math.min(1, dt * 7 || 1);
-        ob.human.kick = anim && kickSet.has(ob.o.id) && anim.t < 0.22 ? anim.t / 0.22 : -1;
-        poseHuman(ob.human, speed, dt, settings.animateGK);
+      ob.node.position.set(x, 0, z);
+      ob.last.set(x, 0, z);
+      if (!ob.human) continue;
+      const tgt = kickerIds.get(ob.o.id);
+      if (tgt) ob.heading = Math.atan2(-(tgt.y - W / 2 - z), tgt.x - L / 2 - x); // line up the pass
+      else if (speed > 0.35) ob.heading = Math.atan2(-dz, dx);
+      else if (ob.o.kind === 'player' && speed < 0.15 && ballObj) {
+        // standing: turn to watch the ball
+        ob.heading = Math.atan2(-(ballObj.node.position.z - z), ballObj.node.position.x - x);
       }
-      if (ob.ball && moved > 1e-4) {
+      const cur = ob.human.g.rotation.y;
+      let diff = ob.heading - cur; while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
+      ob.human.g.rotation.y = cur + diff * Math.min(1, dt * (tgt ? 12 : 7) || 1);
+      // kick: back-swing during the run-up, foot meets the ball at t = KICK_T
+      ob.human.kick = tgt && anim ? Math.min(1, (anim.t / KICK_T) * 0.78) : (ob.human.kick >= 0 && ob.human.kick < 1 ? Math.min(1, ob.human.kick + dt * 3) : -1);
+      if (ob.human.kick >= 1) ob.human.kick = -1;
+      poseHuman(ob.human, speed, dt, settings.animateGK);
+    }
+
+    // ---- ball: always at a player's feet, leaves the foot when it is struck
+    for (const ob of objs) {
+      if (!ob.ball) continue;
+      const r = ob.ball.r;
+      let y = 0;
+      const pos = tv;
+      if (anim) {
+        const pl = plans.get(ob.o.id)!;
+        const t = anim.t;
+        if (pl.kick) {
+          if (t < KICK_T) {
+            if (pl.kicker) footPoint(pl.kicker, pos, r); else pos.set(pl.a.x - L / 2, 0, pl.a.y - W / 2);
+            pl.from = null;
+          } else {
+            if (!pl.from) pl.from = (pl.kicker ? footPoint(pl.kicker, new THREE.Vector3(), r) : new THREE.Vector3(pl.a.x - L / 2, 0, pl.a.y - W / 2));
+            const sN = (t - KICK_T) / (1 - KICK_T);
+            const e = 1 - Math.pow(1 - sN, 1.7); // fast off the foot, slows down
+            // target: the receiver's feet (he keeps moving), otherwise the planned end point (e.g. into the goal)
+            if (pl.receiver) {
+              const rp = pl.receiver.node.position;
+              const ang = Math.atan2(-(pl.from.z - rp.z), pl.from.x - rp.x); // receiver meets the ball on the side it comes from
+              tv2.set(rp.x + Math.cos(ang) * (0.3 * settings.scale3d + r), 0, rp.z - Math.sin(ang) * (0.3 * settings.scale3d + r));
+            } else tv2.set(pl.b.x - L / 2, 0, pl.b.y - W / 2);
+            pos.lerpVectors(pl.from, tv2, e);
+            // follow the shape of a curved pass line
+            if (pl.line && pl.line.path !== 'straight') {
+              const poly = samplePath(pl.line);
+              const pt = pointAt(poly, e), s0 = poly[0], s1 = poly[poly.length - 1];
+              pos.x += pt.x - (s0.x + (s1.x - s0.x) * e); pos.z += pt.y - (s0.y + (s1.y - s0.y) * e);
+            }
+            y = Math.sin(Math.PI * sN) * loft(ob.o, anim.k);
+          }
+        } else {
+          const carrier = pl.kicker || pl.receiver;
+          if (carrier) {
+            // dribbling: small touches in front of the carrier
+            const moving = dist(pl.a, pl.b) > 0.3;
+            footPoint(carrier, pos, r, moving ? 0.25 + 0.3 * Math.abs(Math.sin(clock * 4.2)) : 0);
+          } else {
+            const p = posBetween(board, ob.o, anim.k, t, settings.easing);
+            pos.set(p.x - L / 2, 0, p.y - W / 2);
+          }
+        }
+      } else {
+        const own = ownerAt(ob.o, step);
+        if (own) footPoint(own, pos, r);
+        else { const p = posAt(board, ob.o, step); pos.set(p.x - L / 2, 0, p.y - W / 2); }
+      }
+      const first = isNaN(ob.last.x);
+      const dx = first ? 0 : pos.x - ob.last.x, dz = first ? 0 : pos.z - ob.last.z;
+      const moved = Math.hypot(dx, dz);
+      ob.node.position.set(pos.x, y, pos.z);
+      ob.last.set(pos.x, y, pos.z);
+      if (moved > 1e-4 && y < 0.05) {
         // roll around its own centre, perpendicular to the direction of travel
         axis.set(dz, 0, -dx).normalize();
-        tmpQ.setFromAxisAngle(axis, moved / ob.ball.r);
+        tmpQ.setFromAxisAngle(axis, moved / r);
+        ob.ball.mesh.quaternion.premultiply(tmpQ);
+      } else if (moved > 1e-4) {
+        // in the air: backspin-free slow rotation
+        axis.set(dz, 0, -dx).normalize();
+        tmpQ.setFromAxisAngle(axis, moved / r * 0.35);
         ob.ball.mesh.quaternion.premultiply(tmpQ);
       }
     }

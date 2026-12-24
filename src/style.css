@@ -504,3 +504,13 @@ select.input { padding-right: 6px; }
 .fx-card.on .fx-main { color: var(--accent); }
 .fx-main b { color: var(--text); }
 @media (max-width: 760px) { .fx-grid { grid-template-columns: 1fr 1fr; } }
+
+/* 2D zoom control */
+.canvas-wrap { position: relative; }
+.zoom-ctl { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; z-index: 3; pointer-events: auto; }
+.zc-grp { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 12px; background: rgba(8, 14, 26, .78); border: 1px solid rgba(255, 255, 255, .14); backdrop-filter: blur(6px); }
+.zc-btn { min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: 9px; background: transparent; color: #fff; font-weight: 800; font-size: 15px; display: grid; place-items: center; cursor: pointer; }
+button.zc-btn:hover { background: rgba(255, 255, 255, .12); }
+.zc-btn.zl, .zc-btn.pl { font-size: 12px; min-width: 44px; font-weight: 700; }
+.zc-ic { color: #cbd5e1; display: grid; place-items: center; padding: 0 2px 0 4px; }
+@media (max-width: 1100px) { .zoom-ctl { right: 6px; bottom: 6px; gap: 4px; } .zc-btn { min-width: 34px; height: 34px; } }

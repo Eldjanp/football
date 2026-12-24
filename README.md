@@ -2,6 +2,20 @@
 
 Tabelë taktike profesionale për trajnerët e futbollit, për **Windows** dhe **Android** nga i njëjti kod.
 
+## Versioni 0.5
+
+- **Zmadhim/zvogëlim i fushës në 2D:**
+  - **PC:** rrota e mausit (rreth shigjetës së mausit). Fushën e lëviz kur tërheq barin bosh, me butonin e mesit ose me Alt + tërheqje.
+  - **Telefon:** me dy gishta (pinch). Fushën e lëviz kur tërheq me një gisht në hapësirë bosh.
+  - Butonat − / 100% / + janë poshtë djathtas në fushë.
+- **Madhësia e lojtarëve në 2D:** butonat − / + pranë ikonës së lojtarit, nga 50% deri në 250%.
+- **Lojtarë 3D si njerëz:** trupi është një sipërfaqe e vetme që përkulet butë në gjunjë, ije, shpatulla dhe bërryla (skinning), jo copa të veçanta. U rregullua edhe hijëzimi që i bënte të dukeshin si robotë.
+- **Topi në 3D shkon nga këmba në këmbë:**
+  - Para pasimit, lojtari kthehet nga shoku, merr hov dhe e godet.
+  - Topi largohet nga këmba në momentin e goditjes dhe ngadalëson.
+  - Topi mbërrin te këmbët e marrësit, edhe kur ai po vrapon.
+  - Gjatë driblimit, topi qëndron para këmbëve me prekje të vogla.
+
 ## Versioni 0.4
 
 - **Pajisjet pa sfond jeshil** dhe **20 pajisje të reja**:
@@ -90,7 +104,7 @@ npm run android:apk  # .apk (kërkon Android SDK + JDK 21)
 Çdo `push` në `main` ndërton në **Actions** instaluesin për Windows dhe APK-në për Android. Për një version me faqe shkarkimi:
 
 ```bash
-git tag v0.4.0 && git push origin v0.4.0
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 Kjo krijon një **Release** me `.exe` dhe `.apk`.
