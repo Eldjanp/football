@@ -2,6 +2,18 @@
 
 Tabelë taktike profesionale për trajnerët e futbollit, për **Windows** dhe **Android** nga i njëjti kod.
 
+## Versioni 0.6
+
+- **Hapa pa limit në animacion.** Shiriti i hapave lëviz anash kur ka shumë hapa.
+- **Vendosja vetëm një herë.** Kur zgjedh një lojtar ose pajisje nga menyja, me prekjen e parë në fushë vendoset dhe zgjidhet. Pastaj e lëviz, e kopjon, e zmadhon ose e fshin nga opsionet e tij.
+- **Madhësia e objektit të zgjedhur:** butonat − / + veprojnë vetëm mbi lojtarin ose pajisjen e zgjedhur ("I zgjedhuri"). Kur s'ka asgjë të zgjedhur, veprojnë mbi të gjithë ("Të gjithë").
+- **Topi dhe lojtari në sinkron (2D dhe 3D):**
+  - Aplikacioni e kupton vetë kush e ka topin, edhe kur topi është vizatuar pak larg këmbës, deri në 3,6 m.
+  - Kur i njëjti lojtar e ka topin në fillim dhe në fund të hapit, topi ecën me të (driblim).
+  - Kur topi shkon te një lojtar tjetër, lojtari e godet dhe topi niset nga këmba e tij.
+- **Vrapimi:** hapat e këmbëve përputhen me shpejtësinë, pa "rrëshqitje".
+- **Lojtarë 3D më njerëzorë:** fytyrë e skalitur si një sipërfaqe e vetme (ballë, sy, hundë, mollëza, nofull, mjekër), sy dhe qepalla, flokë me tekstur. Shpatullat janë më të holla.
+
 ## Versioni 0.5
 
 - **Zmadhim/zvogëlim i fushës në 2D:**
@@ -104,7 +116,7 @@ npm run android:apk  # .apk (kërkon Android SDK + JDK 21)
 Çdo `push` në `main` ndërton në **Actions** instaluesin për Windows dhe APK-në për Android. Për një version me faqe shkarkimi:
 
 ```bash
-git tag v0.5.0 && git push origin v0.5.0
+git tag v0.6.0 && git push origin v0.6.0
 ```
 
 Kjo krijon një **Release** me `.exe` dhe `.apk`.

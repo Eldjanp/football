@@ -217,18 +217,34 @@ export class App {
   resetZoom() { this.zoom = { k: 1, x: 0, y: 0 }; this.requestDraw(); }
   updateZoomLabel() {
     const l = this.zoomEl?.querySelector('.zl'); if (l) l.textContent = Math.round(this.zoom.k * 100) + '%';
-    const p = this.zoomEl?.querySelector('.pl'); if (p) p.textContent = Math.round(this.settings.tokenScale * 100) + '%';
+    const p = this.zoomEl?.querySelector('.pl');
+    const o = this.findObj(this.selectedId);
+    const one = !!o && (o.kind === 'player' || o.kind === 'item');
+    if (p) p.textContent = Math.round((one ? ((o as MovableObj).scale || 1) : this.settings.tokenScale) * 100) + '%';
+    const lb = this.zoomEl?.querySelector('.zc-who'); if (lb) lb.textContent = one ? T('I zgjedhuri', 'Selected') : T('Të gjithë', 'All');
+    this.zoomEl?.querySelector('.zc-size')?.classList.toggle('one', one);
   }
   buildZoomControl() {
     const btn = (ic: string, title: string, fn: () => void, txt?: string) => h('button', { class: 'zc-btn', title, onclick: (e: Event) => { e.stopPropagation(); fn(); }, html: txt ?? icon(ic, 18) });
-    const size = (d: number) => { this.settings.tokenScale = Math.max(0.5, Math.min(2.5, +(this.settings.tokenScale + d).toFixed(2))); this.saveSettings(); this.requestDraw(); };
+    const size = (d: number) => {
+      const o = this.findObj(this.selectedId);
+      if (o && (o.kind === 'player' || o.kind === 'item')) {
+        // only the selected player / equipment
+        if (o.locked) { toast(T('Objekti është i kyçur.', 'The object is locked.')); return; }
+        this.commit(() => { o.scale = Math.max(0.4, Math.min(3, +((o.scale || 1) + d).toFixed(2))); });
+        this.renderSub();
+      } else {
+        this.settings.tokenScale = Math.max(0.5, Math.min(2.5, +(this.settings.tokenScale + d).toFixed(2))); this.saveSettings();
+      }
+      this.requestDraw();
+    };
     this.zoomEl = h('div', { class: 'zoom-ctl' },
       h('div', { class: 'zc-grp', title: T('Zmadhimi i fushës', 'Pitch zoom') },
         btn('', T('Zvogëlo fushën', 'Zoom out'), () => this.zoomAt(this.zoom.k / 1.25), '−'),
         h('button', { class: 'zc-btn zl', title: T('Kthe në 100%', 'Reset to 100%'), onclick: (e: Event) => { e.stopPropagation(); this.resetZoom(); } }, '100%'),
         btn('', T('Zmadho fushën', 'Zoom in'), () => this.zoomAt(this.zoom.k * 1.25), '+')),
-      h('div', { class: 'zc-grp', title: T('Madhësia e lojtarëve dhe pajisjeve', 'Player & equipment size') },
-        h('span', { class: 'zc-ic', html: icon('person', 16) }),
+      h('div', { class: 'zc-grp zc-size', title: T('Madhësia: e objektit të zgjedhur, ose e të gjithëve kur s\'ka zgjedhje', 'Size: of the selected object, or of all when nothing is selected') },
+        h('span', { class: 'zc-ic', html: icon('person', 16) }), h('span', { class: 'zc-who' }, T('Të gjithë', 'All')),
         btn('', T('Lojtarë më të vegjël', 'Smaller players'), () => size(-0.1), '−'),
         h('span', { class: 'zc-btn pl' }, '100%'),
         btn('', T('Lojtarë më të mëdhenj', 'Bigger players'), () => size(0.1), '+')),
@@ -374,21 +390,22 @@ export class App {
       const p = makePlayer(pd.team, pd.num, w.x, w.y);
       if (r?.pos === 'GK') p.gk = true;
       this.commit(() => { b.objects.push(p); });
-      const n = this.nextNum(pd.team);
-      this.pending = n !== null ? { kind: 'player', team: pd.team, num: n } : null;
+      this.selectedId = p.id;
     } else {
       const it = makeItem(pd.type, w.x, w.y, pd.variant, pd.color);
       if (pd.type === 'goal') it.rot = w.x > fieldDims(b.field.size).L / 2 ? 0 : 180;
       this.commit(() => { b.objects.push(it); });
+      this.selectedId = it.id;
     }
-    this.renderHint(); this.renderSide();
+    // placed once: the object is selected so it can be moved, resized, copied or deleted from its options
+    this.pending = null;
+    this.renderHint(); this.renderSide(); this.renderSub(); this.renderToolbar(); this.requestDraw();
   }
 
   // ---------------- animation ----------------
   addStep() {
     const b = this.board;
     if (b.type !== 'animated') return;
-    if (b.frames.length >= 5) { toast(T('Maksimumi është 5 hapa për animacion.', 'Maximum is 5 steps per animation.')); return; }
     this.commit(() => { b.frames.push({}); });
     this.step = b.frames.length - 1;
     this.renderAnimBar(); this.requestDraw();
@@ -419,7 +436,6 @@ export class App {
     const k = this.step;
     const lines = b.drawings.filter(d => d.kind === 'line' && d.step === k && ['run', 'pass', 'dribble', 'double'].includes(d.style)) as LineObj[];
     if (!lines.length) { toast(T('Vizato fillimisht shigjeta nga lojtarët ose topi në këtë hap.', 'First draw arrows from players or the ball in this step.')); return; }
-    if (k + 1 >= 5 && !b.frames[k + 1]) { toast(T('Ky është hapi i fundit (5).', 'This is the last step (5).')); return; }
     const v = this.vw!;
     const tol = (tokenR(v, this.settings) * 1.8) / v.s;
     let count = 0;
@@ -799,7 +815,7 @@ export class App {
     a.append(iconBtn(this.playing ? 'pause' : 'play', this.playing ? T('Pauzë', 'Pause') : T('Luaj (Space)', 'Play (Space)'), () => (this.playing ? this.stop() : this.play()), { cls: 'play' }));
     const chips = h('div', { class: 'steps' });
     for (let i = 0; i < n; i++) chips.append(h('button', { class: `step-chip ${i === this.step ? 'on' : ''}`, title: T(`Hapi ${i + 1}`, `Step ${i + 1}`), onclick: () => { this.stop(); this.step = i; this.selectedId = null; this.renderAnimBar(); this.renderSub(); this.renderSide(); this.requestDraw(); } }, String(i + 1)));
-    if (n < 5) chips.append(h('button', { class: 'step-chip add', title: T('Shto hap', 'Add step'), html: icon('plus', 14), onclick: () => this.addStep() }));
+    chips.append(h('button', { class: 'step-chip add', title: T('Shto hap', 'Add step'), html: icon('plus', 14), onclick: () => this.addStep() }));
     a.append(chips);
     a.append(iconBtn('trash', T('Fshi hapin aktual', 'Delete current step'), () => this.deleteStep(), { disabled: n <= 1 }));
     a.append(iconBtn('magic', T('Gjenero hapin tjetër nga shigjetat', 'Generate next step from arrows'), () => this.generateFromArrows(), { label: T('Nga shigjetat', 'From arrows'), cls: 'gen' }));
@@ -1195,7 +1211,7 @@ export class App {
     const order = [...b.objects].sort((a, c) => rank(c) - rank(a));
     for (const o of order) {
       const p = toScreen(v, posAt(b, o, this.step));
-      const r = o.kind === 'player' ? R : itemExtent(o, R, v);
+      const r = o.kind === 'player' ? R * (o.scale || 1) : itemExtent(o, R, v);
       if (dist(p, sp) <= Math.max(r, 10) + 4) return { type: 'obj', id: o.id };
     }
     for (const d of [...b.drawings].reverse()) {

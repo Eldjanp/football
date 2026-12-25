@@ -5,7 +5,7 @@ import type { App } from './app';
 import type { Board, ItemObj, LineObj, MovableObj, PlayerObj, Settings } from './types';
 import { fieldDims, viewRect, samplePath, polyLength, voronoiCells, connectorPairs, dist, pointAt } from './geometry';
 import type { Pt } from './types';
-import { posAt, posBetween, stepCount, defaultEffects } from './store';
+import { posAt, posBetween, stepCount, defaultEffects, ballOwner, ballPlan, ballPosBetween, kickEase, KICK_T } from './store';
 import { render, playerKit } from './render';
 import { isPersonItem } from './items';
 import { h, iconBtn, toast, modal, seg, field } from './ui';
@@ -18,6 +18,8 @@ const SKINS = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#ffdbac', '#d4a27a']
 const HAIRS = ['#1f1309', '#3b2414', '#6b4423', '#111111', '#a0522d', '#2b1d0e'];
 const BALL_K = 2.0; // the ball is drawn twice its real size so it can be followed on screen
 
+/** Lighten (+) / darken (−) a hex colour. */
+const shade = (c: string, k: number) => { const col = new THREE.Color(c); return k < 0 ? '#' + col.multiplyScalar(1 + k).getHexString() : '#' + col.lerp(new THREE.Color('#ffffff'), k).getHexString(); };
 const mat = (c: string, rough = 0.7) => new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: 0.02 });
 
 function labelTexture(text: string, bg: string, fg: string, wide = false) {
@@ -106,6 +108,39 @@ function limb(len: number, m: THREE.Material, profile: [number, number][], cap =
 }
 const cloth = (c: string) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, metalness: 0 });
 
+/** Head as one deformed sphere (faces +X): jaw taper, chin, nose, brow, eye sockets, cheekbones. */
+function sculptHead(woman: boolean, seed: number) {
+  const g = new THREE.SphereGeometry(0.1, 48, 36);
+  const p = g.attributes.position as THREE.BufferAttribute, v = new THREE.Vector3(), n = new THREE.Vector3();
+  const bump = (d2: number, w: number) => Math.exp(-d2 / (w * w));
+  const jawW = woman ? 0.78 : 0.84 + (seed % 3) * 0.03;
+  for (let i = 0; i < p.count; i++) {
+    n.fromBufferAttribute(p, i).normalize();
+    v.set(n.x * 1.06, n.y * 1.18, n.z * 0.86).multiplyScalar(0.1);
+    // lower face narrower and pushed slightly forward (jaw + chin)
+    if (n.y < 0.1) {
+      const k = Math.min(1, (0.1 - n.y) / 1.0);
+      v.z *= 1 - (1 - jawW) * k * 1.6;
+      v.x *= 1 - 0.18 * k * Math.max(0, -n.x);
+      if (n.x > 0) v.x += 0.012 * k * n.x;
+    }
+    // flatter face front, back of the skull rounder
+    if (n.x > 0.55) v.x -= 0.006 * (n.x - 0.55) / 0.45;
+    const fz = n.z, fy = n.y;
+    if (n.x > 0.6) {
+      v.x += 0.024 * bump(fz * fz + (fy + 0.08) * (fy + 0.08) * 0.35, 0.075) * Math.max(0, n.x - 0.6) / 0.4;         // nose
+      v.x += 0.006 * bump((fy - 0.33) * (fy - 0.33), 0.08) * (1 - Math.min(1, Math.abs(fz) * 1.4));                // brow ridge
+      v.x -= 0.009 * bump((fy - 0.2) * (fy - 0.2) + (Math.abs(fz) - 0.34) ** 2, 0.1);                              // eye sockets
+      v.x += 0.005 * bump((fy - 0.02) * (fy - 0.02) + (Math.abs(fz) - 0.5) ** 2, 0.12);                            // cheekbones
+      v.x += 0.006 * bump((fy + 0.62) ** 2 + fz * fz, 0.14);                                                       // chin
+      v.x += 0.003 * bump((fy + 0.42) ** 2 + fz * fz * 0.5, 0.06);                                                // lips area
+    }
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
 /** A skeleton joint with the bone's segment (tip, in local space) and thickness used for skin weights. */
 function joint(name: string, tip: [number, number, number], r: number) {
   const b = new THREE.Bone(); b.name = name; b.userData.tip = new THREE.Vector3(...tip); b.userData.r = r; return b;
@@ -170,7 +205,7 @@ function bakeSkin(g: THREE.Group) {
 /** Articulated, skinned footballer (faces +X). body: man / woman / kid. */
 export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, scale: number, gk = false): Human {
   const g = new THREE.Group();
-  const skin = new THREE.MeshStandardMaterial({ color: SKINS[skinIdx % SKINS.length], roughness: 0.6, metalness: 0 });
+  const skin = new THREE.MeshPhysicalMaterial({ color: SKINS[skinIdx % SKINS.length], roughness: 0.55, metalness: 0, sheen: 0.25, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffb59a') });
   const hairC = HAIRS[(skinIdx * 7 + 3) % HAIRS.length];
   const hairM = mat(hairC, 0.95);
   const shirt = cloth(kit.shirt), shorts = cloth(kit.shorts), socks = cloth(kit.socks);
@@ -210,7 +245,7 @@ export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, s
   // ---- torso
   const torso = lathe(woman
     ? [[0.155, -0.05], [0.158, 0.02], [0.148, 0.1], [0.163, 0.2], [0.178, 0.3], [0.17, 0.4], [0.14, 0.47], [0.08, 0.51], [0, 0.52]]
-    : [[0.16, -0.05], [0.163, 0.02], [0.157, 0.1], [0.174, 0.2], [0.196, 0.31], [0.198, 0.39], [0.17, 0.46], [0.1, 0.51], [0, 0.525]], shirt, 24);
+    : [[0.158, -0.05], [0.16, 0.02], [0.152, 0.1], [0.172, 0.2], [0.2, 0.31], [0.205, 0.39], [0.175, 0.46], [0.1, 0.51], [0, 0.525]], shirt, 28);
   torso.scale.z = 1.3; spine.add(torso);
   const traps = new THREE.Mesh(new THREE.CapsuleGeometry(0.066, sh * 2.6 - 0.16, 6, 14), shirt);
   traps.rotation.x = Math.PI / 2; traps.scale.set(0.95, 1, 0.72); traps.position.y = 0.44; spine.add(traps);
@@ -229,24 +264,31 @@ export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, s
   }
 
   // ---- head (rigid)
-  const skull = sphere(0.1, skin, 24, 18); skull.scale.set(1.04, 1.13, 0.86); head.add(skull);
-  const jaw = sphere(0.068, skin, 16, 12); jaw.scale.set(1.05, 0.85, 0.98); jaw.position.set(0.032, -0.062, 0); head.add(jaw);
-  const chin = sphere(0.025, skin, 8, 6); chin.position.set(0.085, -0.088, 0); head.add(chin);
-  const nose = sphere(0.017, skin, 8, 6); nose.scale.set(1.1, 1.5, 0.85); nose.position.set(0.102, -0.01, 0); head.add(nose);
+  // one sculpted surface for the whole face: forehead, eye sockets, nose, cheekbones, jaw and chin
+  const skull = new THREE.Mesh(sculptHead(woman, skinIdx), skin); skull.castShadow = true; head.add(skull);
   for (const z of [-1, 1]) {
-    const ear = sphere(0.024, skin, 8, 6); ear.scale.set(0.6, 1.2, 0.4); ear.position.set(-0.008, -0.005, z * 0.085); head.add(ear);
-    const eyeW = sphere(0.013, mat('#f1f5f9', 0.3), 8, 6); eyeW.scale.set(0.5, 0.75, 1); eyeW.position.set(0.087, 0.018, z * 0.034); head.add(eyeW);
-    const eye = sphere(0.0075, mat('#1e1b18', 0.25), 8, 6); eye.position.set(0.093, 0.018, z * 0.034); head.add(eye);
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.008, 0.032), hairM); brow.position.set(0.092, 0.041, z * 0.035); brow.rotation.x = z * 0.15; head.add(brow);
+    const ear = sphere(0.024, skin, 10, 8); ear.scale.set(0.55, 1.25, 0.42); ear.position.set(-0.01, -0.005, z * 0.083); head.add(ear);
+    const eye = sphere(0.0105, new THREE.MeshStandardMaterial({ color: '#f4efe9', roughness: 0.25 }), 12, 8); eye.scale.set(0.55, 0.62, 1.15); eye.position.set(0.083, 0.022, z * 0.035); head.add(eye);
+    const iris = sphere(0.0062, new THREE.MeshStandardMaterial({ color: '#3b2a1e', roughness: 0.1 }), 10, 8); iris.scale.set(0.5, 1, 1); iris.position.set(0.0885, 0.022, z * 0.034); head.add(iris);
+    const lid = new THREE.Mesh(new THREE.SphereGeometry(0.0112, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.42), skin); lid.scale.set(0.62, 0.7, 1.2); lid.position.set(0.083, 0.023, z * 0.035); head.add(lid);
+    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.004, 0.026, 3, 6), hairM); brow.rotation.x = Math.PI / 2; brow.rotation.y = z * 0.18; brow.position.set(0.09, 0.04, z * 0.035); head.add(brow);
   }
-  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.005, 0.03), mat('#7f3b32', 0.6)); mouth.position.set(0.094, -0.053, 0); head.add(mouth);
+  const lips = sphere(0.016, mat(shade(SKINS[skinIdx % SKINS.length], -0.22), 0.5), 12, 8); lips.scale.set(0.3, 0.24, 1.2); lips.position.set(0.094, -0.05, 0); head.add(lips);
   const style = woman ? 9 : skinIdx % 5;
   if (style === 4) { const cap = new THREE.Mesh(new THREE.SphereGeometry(0.103, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.42), mat(hairC, 1)); cap.position.set(-0.01, 0.012, 0); cap.scale.set(1.04, 1.12, 0.9); cap.rotation.z = 0.32; head.add(cap); }
   else {
     const vol = style === 2 ? 1.12 : style === 3 ? 1.22 : 1.06;
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.105, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM);
-    cap.position.set(-0.012, 0.018, 0); cap.scale.set(1.04 * vol, 1.12 * (style === 3 ? 1.15 : 1), 0.9 * vol); cap.rotation.z = 0.38; cap.castShadow = true; head.add(cap);
-    if (style === 1 || style === 9) { const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), hairM); fringe.scale.set(0.6, 0.45, 1.4); fringe.position.set(0.06, 0.085, 0.01); head.add(fringe); }
+    const hg = new THREE.SphereGeometry(0.105, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const hp = hg.attributes.position as THREE.BufferAttribute, hv = new THREE.Vector3();
+    for (let i = 0; i < hp.count; i++) {
+      hv.fromBufferAttribute(hp, i);
+      const n = Math.sin(hv.x * 160 + skinIdx) * Math.sin(hv.z * 150) * 0.0035 + Math.sin(hv.y * 210 + hv.z * 90) * 0.002; // strands / texture
+      hv.multiplyScalar(1 + n / 0.105); hp.setXYZ(i, hv.x, hv.y, hv.z);
+    }
+    hg.computeVertexNormals();
+    const cap = new THREE.Mesh(hg, hairM);
+    cap.position.set(-0.014, 0.02, 0); cap.scale.set(1.06 * vol, 1.1 * (style === 3 ? 1.18 : 1), 0.92 * vol); cap.rotation.z = 0.52; cap.castShadow = true; head.add(cap);
+    if (style === 9) { const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), hairM); fringe.scale.set(0.6, 0.45, 1.4); fringe.position.set(0.06, 0.085, 0.01); head.add(fringe); }
   }
   if (woman) { const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.17, 4, 8), hairM); tail.position.set(-0.13, -0.08, 0); tail.rotation.z = -0.3; tail.castShadow = true; head.add(tail); }
 
@@ -254,9 +296,9 @@ export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, s
   const arms = [-1, 1].map(side => {
     const shoulder = joint(side < 0 ? 'armL' : 'armR', [0, -0.28, 0], 0.055); shoulder.position.set(0, 0.44, side * sh * 1.3); spine.add(shoulder);
     const elbow = joint(side < 0 ? 'elbowL' : 'elbowR', [0, -0.26, 0], 0.042); elbow.position.y = -0.28; shoulder.add(elbow);
-    const ball = sphere(0.056, shirt, 16, 12); ball.position.y = -0.01; shoulder.add(ball);
-    const sleeve = lathe([[0, 0.0], [0.058, 0.0], [0.066, -0.06], [0.066, -0.12], [0.063, -0.17], [0, -0.17]], shirt, 16); shoulder.add(sleeve);
-    const upper = limb(0.31, armM, [[0.057, 0], [0.06, 0.27], [0.05, 0.63], [0.043, 0.88], [0.04, 1]]); shoulder.add(upper);
+    const ball = sphere(0.052, shirt, 16, 12); ball.position.y = -0.015; shoulder.add(ball);
+    const sleeve = lathe([[0, -0.01], [0.05, -0.01], [0.061, -0.06], [0.062, -0.12], [0.06, -0.17], [0, -0.17]], shirt, 16); shoulder.add(sleeve);
+    const upper = limb(0.31, armM, [[0.028, -0.05], [0.05, 0.03], [0.058, 0.27], [0.05, 0.63], [0.043, 0.88], [0.04, 1]], false); shoulder.add(upper);
     const fore = limb(0.25, armM, [[0.03, -0.25], [0.04, -0.1], [0.044, 0.05], [0.048, 0.25], [0.038, 0.75], [0.031, 1]], false); elbow.add(fore);
     const hand = sphere(gk ? 0.06 : 0.043, gk ? mat(kit.gloves || '#f8fafc', 0.6) : skin, 12, 8);
     hand.position.y = -0.29; hand.scale.set(0.85, 1.25, gk ? 0.7 : 0.6); elbow.add(hand);
@@ -275,8 +317,10 @@ export function makeHuman(kit: Kit, body: Settings['body3d'], skinIdx: number, s
 export function poseHuman(p: Human, speed: number, dt: number, animateGK: boolean) {
   const run = Math.min(1, speed / 7);
   const moving = run > 0.03;
-  // stride frequency grows with speed (≈1.4 Hz jog → 2.2 Hz sprint)
-  p.phase += dt * (moving ? Math.PI * 2 * (1.25 + 1.0 * run) : 0);
+  // the legs cycle exactly as fast as the body travels (no foot sliding): one cycle = two steps
+  const size = p.g.scale.x || 1;
+  const strideLen = (1.25 + 1.35 * run) * size; // metres per full cycle at this body size
+  p.phase += moving ? (speed * dt / strideLen) * Math.PI * 2 : 0;
   p.idle += dt;
   const ph = p.phase;
   const ready = p.gk && animateGK && !moving;
@@ -840,32 +884,17 @@ export function open3D(app: App) {
     if (l.style === 'double') return Math.min(1.6, len * 0.04);
     return 0;
   };
-  /** Player who has the ball at step k (closest player within reach in the 2D plan). */
-  const ownerAt = (ballO: MovableObj, k: number): Obj3 | null => {
-    const bp = posAt(board, ballO, k);
-    let best: Obj3 | null = null, bd = 2.6;
-    for (const p of objs) {
-      if (!p.human || p.o.kind !== 'player') continue;
-      const dd = dist(bp, posAt(board, p.o, k));
-      if (dd < bd) { bd = dd; best = p; }
-    }
-    return best;
-  };
-  interface BallPlan { kicker: Obj3 | null; receiver: Obj3 | null; kick: boolean; line: LineObj | null; from: THREE.Vector3 | null; a: Pt; b: Pt }
-  let plans = new Map<string, BallPlan>();
+  const objOf = (o: PlayerObj | null): Obj3 | null => (o ? objs.find(x => x.o.id === o.id) || null : null);
+  const ownerAt = (ballO: MovableObj, k: number): Obj3 | null => objOf(ballOwner(board, ballO, k));
+  interface Plan3 { kicker: Obj3 | null; receiver: Obj3 | null; mode: 'still' | 'carry' | 'kick' | 'free'; line: LineObj | null; from: THREE.Vector3 | null; a: Pt; b: Pt }
+  let plans = new Map<string, Plan3>();
   let planK = -1;
-  const KICK_T = 0.2; // fraction of the step spent on the run-up / swing before the ball leaves the foot
   const makePlans = (k: number) => {
     plans = new Map();
     for (const ob of objs) {
       if (!ob.ball) continue;
-      const a = posAt(board, ob.o, k), next = board.frames[k + 1]?.[ob.o.id];
-      const b2 = next ? { x: next.x, y: next.y } : a;
-      const line = passLine(ob.o, k);
-      const kicker = ownerAt(ob.o, k), receiver = ownerAt(ob.o, k + 1);
-      const travel = dist(a, b2);
-      const kick = travel > 0.3 && (!!line && (line.style === 'pass' || line.style === 'double') || (travel > 4 && !!kicker && kicker !== receiver));
-      plans.set(ob.o.id, { kicker, receiver, kick, line, from: null, a, b: b2 });
+      const pl = ballPlan(board, ob.o, k);
+      plans.set(ob.o.id, { kicker: objOf(pl.kicker), receiver: objOf(pl.receiver), mode: pl.mode, line: pl.line, from: null, a: pl.a, b: pl.b });
     }
   };
   const footPoint = (p: Obj3, out: THREE.Vector3, r: number, extra = 0) => {
@@ -882,7 +911,7 @@ export function open3D(app: App) {
     if (anim && anim.k !== planK) { planK = anim.k; makePlans(anim.k); }
     if (!anim) planK = -1;
     const kickerIds = new Map<string, Pt>(); // kicker id -> 2D target (to face it)
-    if (anim) for (const pl of plans.values()) if (pl.kick && pl.kicker && anim.t < KICK_T + 0.08) kickerIds.set(pl.kicker.o.id, pl.b);
+    if (anim) for (const pl of plans.values()) if (pl.mode === 'kick' && pl.kicker && anim.t < KICK_T + 0.08) kickerIds.set(pl.kicker.o.id, pl.b);
     const ballObj = objs.find(b => b.ball);
 
     // ---- people and equipment
@@ -922,14 +951,14 @@ export function open3D(app: App) {
       if (anim) {
         const pl = plans.get(ob.o.id)!;
         const t = anim.t;
-        if (pl.kick) {
+        if (pl.mode === 'kick') {
           if (t < KICK_T) {
             if (pl.kicker) footPoint(pl.kicker, pos, r); else pos.set(pl.a.x - L / 2, 0, pl.a.y - W / 2);
             pl.from = null;
           } else {
             if (!pl.from) pl.from = (pl.kicker ? footPoint(pl.kicker, new THREE.Vector3(), r) : new THREE.Vector3(pl.a.x - L / 2, 0, pl.a.y - W / 2));
             const sN = (t - KICK_T) / (1 - KICK_T);
-            const e = 1 - Math.pow(1 - sN, 1.7); // fast off the foot, slows down
+            const e = kickEase(sN); // fast off the foot, slows down
             // target: the receiver's feet (he keeps moving), otherwise the planned end point (e.g. into the goal)
             if (pl.receiver) {
               const rp = pl.receiver.node.position;
@@ -946,13 +975,13 @@ export function open3D(app: App) {
             y = Math.sin(Math.PI * sN) * loft(ob.o, anim.k);
           }
         } else {
-          const carrier = pl.kicker || pl.receiver;
+          const carrier = pl.mode === 'carry' ? pl.kicker || pl.receiver : null;
           if (carrier) {
             // dribbling: small touches in front of the carrier
             const moving = dist(pl.a, pl.b) > 0.3;
             footPoint(carrier, pos, r, moving ? 0.25 + 0.3 * Math.abs(Math.sin(clock * 4.2)) : 0);
           } else {
-            const p = posBetween(board, ob.o, anim.k, t, settings.easing);
+            const p = ballPosBetween(board, ob.o, anim.k, t, settings.easing);
             pos.set(p.x - L / 2, 0, p.y - W / 2);
           }
         }

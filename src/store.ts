@@ -1,5 +1,5 @@
 import type {
-  Board, FieldCfg, FramePos, MovableObj, Notes, Project, Settings, Team, TeamId, Pt, LineObj, ClubData, Matchday, Microcycle, MDDay,
+  Board, FieldCfg, FramePos, MovableObj, Notes, Project, Settings, Team, TeamId, Pt, LineObj, ClubData, Matchday, PlayerObj, Microcycle, MDDay,
 } from './types';
 import { pointAt, samplePath, fieldDims } from './geometry';
 import { migrateItem } from './items';
@@ -268,4 +268,83 @@ export function cloneBoard(b: Board): Board {
     return nf;
   });
   return c;
+}
+
+
+// ===================================================================
+// Ball ↔ player synchronisation (used by 2D playback and 3D)
+// ===================================================================
+/** Fraction of a step used for the run-up / swing before the ball leaves the foot. */
+export const KICK_T = 0.2;
+/** Max distance (m) between ball and player for the player to "have" the ball in the plan. */
+export const OWN_DIST = 3.6;
+
+/** Player who has the ball at step k: the closest player within reach (ball may be drawn a bit off the foot). */
+export function ballOwner(b: Board, ball: MovableObj, k: number): PlayerObj | null {
+  const bp = posAt(b, ball, k);
+  let best: PlayerObj | null = null, bd = OWN_DIST;
+  for (const o of b.objects) {
+    if (o.kind !== 'player') continue;
+    const p = posAt(b, o, k);
+    const d = Math.hypot(p.x - bp.x, p.y - bp.y);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+
+export interface BallPlan { kicker: PlayerObj | null; receiver: PlayerObj | null; mode: 'still' | 'carry' | 'kick' | 'free'; a: Pt; b: Pt; line: LineObj | null }
+/** What the ball does during transition k → k+1. */
+export function ballPlan(b: Board, ball: MovableObj, k: number): BallPlan {
+  const a = posAt(b, ball, k);
+  const nx = b.frames[k + 1]?.[ball.id];
+  const e = nx ? { x: nx.x, y: nx.y } : a;
+  const line = nx?.via ? ((b.drawings.find(d => d.id === nx.via) as LineObj | undefined) || null) : null;
+  const kicker = ballOwner(b, ball, k);
+  const receiver = nx || kicker ? ballOwner(b, ball, k + 1) : kicker;
+  const travel = Math.hypot(e.x - a.x, e.y - a.y);
+  let mode: BallPlan['mode'];
+  if (kicker && receiver && kicker.id === receiver.id) mode = 'carry'; // same player before and after: he dribbles it
+  else if (travel < 0.3) mode = kicker ? 'carry' : 'still';
+  else if (kicker) mode = 'kick'; // leaves this player's foot: pass / shot
+  else mode = 'free';
+  return { kicker, receiver, mode, a, b: e, line };
+}
+
+/** Ease of a struck ball after it leaves the foot: fast, then slowing down. */
+export const kickEase = (s: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, s)), 1.7);
+
+/** 2D position of a ball during transition k at raw time t, kept in sync with the player who plays it. */
+export function ballPosBetween(b: Board, ball: MovableObj, k: number, t: number, mode: 'smooth' | 'linear' = 'smooth'): Pt {
+  const pl = ballPlan(b, ball, k);
+  if (pl.mode === 'free' || pl.mode === 'still') return posBetween(b, ball, k, t, mode);
+  const kp = pl.kicker!;
+  const off0 = { x: pl.a.x - posAt(b, kp, k).x, y: pl.a.y - posAt(b, kp, k).y };
+  if (pl.mode === 'carry') {
+    const rp = pl.receiver || kp;
+    const r1 = posAt(b, rp, k + 1);
+    const off1 = { x: pl.b.x - r1.x, y: pl.b.y - r1.y };
+    const c = posBetween(b, kp, k, t, mode);
+    return { x: c.x + off0.x + (off1.x - off0.x) * t, y: c.y + off0.y + (off1.y - off0.y) * t };
+  }
+  // kick: stays at the foot during the run-up, then travels to the receiver (who may be moving)
+  if (t < KICK_T) { const c = posBetween(b, kp, k, t, mode); return { x: c.x + off0.x, y: c.y + off0.y }; }
+  const c0 = posBetween(b, kp, k, KICK_T, mode);
+  const from = { x: c0.x + off0.x, y: c0.y + off0.y };
+  let to = pl.b;
+  if (pl.receiver) {
+    const r1 = posAt(b, pl.receiver, k + 1), rc = posBetween(b, pl.receiver, k, t, mode);
+    to = { x: rc.x + (pl.b.x - r1.x), y: rc.y + (pl.b.y - r1.y) };
+  }
+  const sN = (t - KICK_T) / (1 - KICK_T), e = mode === 'linear' ? sN : kickEase(sN);
+  const p = { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e };
+  if (pl.line && pl.line.path !== 'straight') {
+    const poly = samplePath(pl.line), pt = pointAt(poly, e), s0 = poly[0], s1 = poly[poly.length - 1];
+    p.x += pt.x - (s0.x + (s1.x - s0.x) * e); p.y += pt.y - (s0.y + (s1.y - s0.y) * e);
+  }
+  return p;
+}
+
+/** Position of any object during playback (balls follow the player who plays them). */
+export function animPos(b: Board, o: MovableObj, k: number, t: number, mode: 'smooth' | 'linear' = 'smooth'): Pt {
+  return o.kind === 'item' && o.type === 'ball' ? ballPosBetween(b, o, k, t, mode) : posBetween(b, o, k, t, mode);
 }

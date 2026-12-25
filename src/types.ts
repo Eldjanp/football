@@ -45,6 +45,7 @@ export interface Pt { x: number; y: number; }
 export interface PlayerObj {
   id: string; kind: 'player'; team: TeamId; num: number; name?: string; gk?: boolean;
   color?: string; // shirt override on the board
+  scale?: number; // per-player size on the 2D board
   locked?: boolean;
   x: number; y: number;
 }

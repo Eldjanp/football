@@ -514,3 +514,8 @@ button.zc-btn:hover { background: rgba(255, 255, 255, .12); }
 .zc-btn.zl, .zc-btn.pl { font-size: 12px; min-width: 44px; font-weight: 700; }
 .zc-ic { color: #cbd5e1; display: grid; place-items: center; padding: 0 2px 0 4px; }
 @media (max-width: 1100px) { .zoom-ctl { right: 6px; bottom: 6px; gap: 4px; } .zc-btn { min-width: 34px; height: 34px; } }
+.zc-who { font-size: 11px; color: #cbd5e1; padding-right: 2px; white-space: nowrap; }
+.zc-size.one { border-color: var(--accent); }
+.zc-size.one .zc-who { color: var(--accent); font-weight: 700; }
+.animbar .steps, .v3d-grp .steps { overflow-x: auto; max-width: min(52vw, 560px); scrollbar-width: thin; flex-wrap: nowrap; }
+.animbar .steps .step-chip, .v3d-grp .steps .step-chip { flex: 0 0 auto; }

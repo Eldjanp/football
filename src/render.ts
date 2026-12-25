@@ -1,7 +1,7 @@
 import type { Board, DrawObj, ItemObj, LineObj, MovableObj, PlayerObj, Project, Pt, Settings, ShapeObj, TextObj } from './types';
 import { drawItemShape, itemBox, isPersonItem, personLetter } from './items';
 import { fieldDims, makeView, samplePath, toScreen, type View, polyLength, dist, voronoiCells, connectorPairs } from './geometry';
-import { posAt, posBetween } from './store';
+import { posAt, posBetween, animPos } from './store';
 
 export interface RenderOpts {
   project: Project;
@@ -47,7 +47,7 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
   // current positions
   const positions = new Map<string, Pt>();
   for (const ob of b.objects) {
-    positions.set(ob.id, o.anim ? posBetween(b, ob, o.anim.k, o.anim.t, o.settings.easing) : posAt(b, ob, o.step));
+    positions.set(ob.id, o.anim ? animPos(b, ob, o.anim.k, o.anim.t, o.settings.easing) : posAt(b, ob, o.step));
   }
 
   const stepNow = o.anim ? o.anim.k : o.step;
@@ -135,7 +135,7 @@ export function render(ctx: CanvasRenderingContext2D, cw: number, ch: number, dp
       if (ob.kind === 'player') {
         ctx.save();
         ctx.strokeStyle = ACCENT; ctx.lineWidth = 2.5; ctx.shadowColor = ACCENT; ctx.shadowBlur = 10;
-        ctx.beginPath(); ctx.arc(p.x, p.y, R + 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(p.x, p.y, R * (ob.kind === 'player' ? ob.scale || 1 : 1) + 5, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
       }
       if (o.handles !== false) drawHandles(ctx, ob, objHandles(ob, p, R, v));
@@ -338,7 +338,7 @@ function drawTrails(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, R: nu
       const last = o.anim && k === o.anim.k ? o.anim.t : 1;
       for (let i = 0; i <= 16; i++) {
         const tt = (i / 16) * last;
-        pts.push(posBetween(b, ob, k, tt, o.settings.easing));
+        pts.push(animPos(b, ob, k, tt, o.settings.easing));
       }
     }
     if (pts.length < 2 || polyLength(pts) < 0.3) continue;
@@ -369,7 +369,7 @@ export interface Handles { c: Pt; corners: Pt[]; rotate: Pt; resize: Pt; del: Pt
 export function objHandles(o: MovableObj, sp: Pt, R: number, v: View): Handles {
   let w: number, h: number, a = 0;
   if (o.kind === 'item' && !isPersonItem(o.type)) { const b = itemBox(o, R, v.s); w = b.w + 10; h = b.h + 10; a = itemAngle(o, v); }
-  else { const r = (o.kind === 'item' ? R * (o.scale || 1) : R) + 6; w = h = r * 2; }
+  else { const r = R * (o.scale || 1) + 6; w = h = r * 2; }
   const cs = Math.cos(a), sn = Math.sin(a);
   const tr = (x: number, y: number) => ({ x: sp.x + x * cs - y * sn, y: sp.y + x * sn + y * cs });
   return {
@@ -417,7 +417,7 @@ function drawHandles(ctx: CanvasRenderingContext2D, o: MovableObj, hd: Handles) 
 
 function drawMovable(ctx: CanvasRenderingContext2D, v: View, o: RenderOpts, ob: MovableObj, wp: Pt, R: number, hasBall = false) {
   const p = toScreen(v, wp);
-  if (ob.kind === 'player') drawPlayer(ctx, o, ob, p, R, hasBall);
+  if (ob.kind === 'player') drawPlayer(ctx, o, ob, p, R * (ob.scale || 1), hasBall);
   else drawItem(ctx, v, ob, p, R);
 }
 
